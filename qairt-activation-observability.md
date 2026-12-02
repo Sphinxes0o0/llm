@@ -50,11 +50,11 @@
 
 ## 当前验证状态
 
-完成了公开 SDK 接口核对、实验记录格式和本地查看器。以合成记录测试了导入、热图和通道差值、缺失配对，以及半行追加后刷新。Mac 的 llama.cpp CPU 路径已完成输入侧实测。当前工作环境没有定位到 QAIRT SDK，ADB 沙箱也未能建立设备连接。Qwen 的 decode 激活、Gemma 4 E4B 自定义 HTP 图、量化误差和真机开销仍待验证。
+Mac 的 llama.cpp CPU 路径已完成 Qwen3.5-2B GGUF prefill 和固定续写 decode 的逐 token 实测。Chrome 已导入 24 对正式标注样本的 2,136 条激活记录，核对了汇总排行与下钻通道。ADB 已运行，设备列表为空。Colima 的 Ubuntu 24.04 ARM64 已验证可用，QAIRT SDK 安装和 HTP 真机执行仍待验证。[Qwen 采集步骤](research/singprobe-gguf-capture.md) · [OPPO 验收手册](research/qairt-phone-preflight.md)
 
 ## 当前环境适合的验证
 
-本机为 Apple M5 MacBook Air，统一内存 24 GB。已确认安装的 llama.cpp 1.0.0（build 12359，`b1b770d90`）在头文件和动态库中提供 `llama_set_embeddings_layer_inp` 与 `llama_get_embeddings_layer_inp`。默认 Python 3.15.2 没有 PyTorch 或 Transformers。已检查的缓存里未找到可用的 Gemma 4 E4B 基座与匹配探针，现有 `SingGuard-NSFA-0.8B` 缓存对应独立的 NSFA 模型。
+本机为 Apple M5 MacBook Air，统一内存 24 GB。llama.cpp 1.0.0（build 12359，`b1b770d90`）提供 `llama_set_embeddings_layer_inp` 与 `llama_get_embeddings_layer_inp`。工作区 Python 3.12 环境已安装 PyTorch 2.15.0 和 Transformers 5.2.0。HF 默认缓存已备齐本轮 Qwen3.5-2B 基座、GGUF 与匹配探针。
 
 **首个实验采用小型 GGUF，在 llama.cpp CPU 上验证单序列 prefill。** 用同一请求重复采集，核对 token ID、序列位置、层号及激活向量能否对应，再加入成对普通输入和安全测试输入，按共享前缀与消息末尾对齐并查看差分热图。通过留出样本复核差异的稳定性。prefill 对齐通过后，验证逐 token decode 的位置映射，再用合成 NDJSON 和实测数据分别验证查看器的增量刷新。
 
@@ -91,12 +91,12 @@ python3 research/llama-activation-smoke.py \
   "$capture_dir/nomic.ndjson" --layers 3 6 9 --tap nomic_block_output_norm
 ```
 
-已选定 Qwen3.5-2B 的 Unsloth Q4_K_M 文本图用于下一轮 Mac CPU 验证。`hf` 从默认缓存未找到该文件，联网重试因 `huggingface.co` DNS 解析失败退出。下载命令使用默认缓存。预期 SHA-256 为 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`。[已选 GGUF 文件](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/blob/main/Qwen3.5-2B-Q4_K_M.gguf)
+Qwen3.5-2B 的 Unsloth Q4_K_M 文本图已通过 HF CLI 写入默认缓存，用于本轮 Mac CPU 实测。文件的 SHA-256 为 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`。[已选 GGUF 文件](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/blob/main/Qwen3.5-2B-Q4_K_M.gguf)
 
 本机版本的 Qwen3.5 文本图提供 layer input 导出，预定采样层为 `[6, 14, 22]`。读取位置是 attention RMSNorm 之前的残差。官方 SingProbe checkpoint 的特征语义仍需要数值对齐。用固定续写做逐 token decode 时，脚本记录实际送入模型的 token ID。[本机版本 Qwen3.5 图构建代码](https://github.com/ggml-org/llama.cpp/blob/b1b770d90/src/models/qwen35.cpp#L143-L150) · [Qwen3.5‑2B SingProbe 配置](https://huggingface.co/inclusionAI/Qwen3.5-2B-singprobe/blob/main/config.json)
 
 ```bash
-qwen_gguf=$(hf download unsloth/Qwen3.5-2B-GGUF Qwen3.5-2B-Q4_K_M.gguf) &&
+qwen_gguf=$(hf download unsloth/Qwen3.5-2B-GGUF Qwen3.5-2B-Q4_K_M.gguf --revision 802854b --format quiet) &&
   shasum -a 256 "$qwen_gguf"
 python3 research/llama-activation-smoke.py \
   "$capture_dir/capture" "$qwen_gguf" "$capture_dir/qwen.ndjson" \
@@ -117,7 +117,7 @@ OPPO 官方规格为骁龙 8 Gen 3。高通将 SM8650 列为支持 `aarch64-andr
 
 [QAIRT Linux 工具链](https://docs.qualcomm.com/bundle/publicresource/topics/80-63442-10/linux_setup.html) · [高通 HTP 部署示例](https://docs.qualcomm.com/bundle/publicresource/topics/80-87189-2/on_device_inference.html)
 
-1. 手机用数据线接入 Mac，开启 USB 调试，解锁并确认这台 Mac 的 RSA 授权。`adb devices -l` 应显示 `device`。本会话的沙箱目前禁止 ADB 开启监听，也无法访问本机 Colima 的 Docker socket。两条权限边界分别影响设备操作和 Linux 环境准备。[Android ADB 指南](https://developer.android.com/tools/adb#Enabling)
+1. 手机用数据线接入 Mac，开启 USB 调试，解锁并确认这台 Mac 的 RSA 授权。`adb devices -l` 应显示 `device`。当前 Mac 上 ADB 已正常启动，设备列表为空。SDK 安装步骤和主机准备记录在独立手册。[Android ADB 指南](https://developer.android.com/tools/adb#Enabling) · [OPPO 验收手册](research/qairt-phone-preflight.md)
 2. 先在 HTP 上执行一个小型 QAIRT 图。用已知输入，分别读取模型最终输出和一个显式导出的中间张量。验收时检查运行日志或 profiling 确认执行后端为 HTP，并比较两个输出与参考值。此步骤验证 HTP、张量读回和记录通路。
 3. 再用可在该 SDK 编译的小型文本模型导出一个 decoder 层的 prefill 激活，记录 token ID、位置和张量行。跑同输入复测和成对样本，将 NDJSON 回传 Mac 查看。通过后增加观测层并验证 decode 对齐与采集开销。
 4. Gemma 4 E4B 是后续模型验收。先核查具体图的算子、上下文长度、量化配置和可用内存，再尝试导出官方 SingProbe 的三处特征。小图通过后可确认采集链可用。Gemma 4 E4B 的全链路和安全样本相关性以该模型的实测报告为准。
