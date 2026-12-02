@@ -1,0 +1,24 @@
+# Downloaded upstream sources, weights, and benchmark inputs
+/SingProbe/
+/models/
+/datasets/
+/.cache/huggingface/
+/.huggingface/
+
+# Local experiment data
+/runs/
+/research/llama-cpu-activation-smoke.ndjson
+
+# Local environments and build outputs
+.DS_Store
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+/build/
+/dist/

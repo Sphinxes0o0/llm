@@ -1,0 +1,565 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>激活与 token 查看器</title>
+<style>
+  :root {
+    color-scheme: light;
+    font-family: "Instrument Sans", system-ui, sans-serif;
+    background: #f4f6f8;
+    color: #132537;
+    --border: #dbe3ea;
+    --muted: #4e6477;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(1360px, calc(100% - 36px)); margin: 40px auto; }
+  h1 { margin: 0 0 10px; font-size: clamp(1.8rem, 4vw, 2.9rem); letter-spacing: -.045em; }
+  h2 { margin: 0; font-size: 1.08rem; }
+  p { margin: 0; line-height: 1.55; color: var(--muted); }
+  button, select, .upload {
+    font: inherit; color: inherit; background: white; border: 1px solid var(--border);
+    border-radius: 7px; padding: 8px 11px; min-height: 36px;
+  }
+  button, select, .upload { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .5; }
+  [hidden] { display: none !important; }
+  :focus-visible, .upload:focus-within { outline: 2px solid #1b6ac0; outline-offset: 2px; }
+  .toolbar, .filters, .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .toolbar { margin-top: 20px; }
+  .filters { margin: 0 0 14px; gap: 16px; }
+  .filters label { display: flex; align-items: center; gap: 8px; font-size: .9rem; }
+  .upload { position: relative; overflow: hidden; }
+  .upload input { opacity: 0; position: absolute; inset: 0; width: 100%; cursor: pointer; }
+  .status { margin-top: 10px; font-size: .9rem; }
+  .error { color: #a22328; }
+  .layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(270px, 1fr); gap: 16px; margin-top: 20px; }
+  section { min-width: 0; background: white; padding: 18px; border: 1px solid var(--border); border-radius: 12px; }
+  .scroll { overflow: auto; max-height: 62vh; margin: 10px 0; }
+  table { border-collapse: separate; border-spacing: 2px; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 3px 7px; text-align: right; white-space: nowrap; font-size: .83rem; }
+  thead th { position: sticky; top: 0; background: white; z-index: 1; }
+  tbody th { text-align: left; }
+  #heatmap tbody th { position: sticky; left: 0; background: white; z-index: 1; }
+  #heatmap td { padding: 0; text-align: center; background: #f2f4f6; }
+  .cell { width: 100%; min-width: 62px; padding: 5px; min-height: 30px; border: 0; border-radius: 2px; font-size: .76rem; font-variant-numeric: tabular-nums; }
+  .cell[aria-pressed="true"] { box-shadow: inset 0 0 0 2px #102e59; }
+  .cell small { display: block; font-size: .68rem; }
+  .legend { margin-top: 7px; font-size: .83rem; }
+  .pager button { padding: 4px 9px; min-height: 30px; }
+  .detail { margin: 10px 0; overflow-wrap: anywhere; white-space: pre-line; }
+  .ranked { margin: 18px 0 0; }
+  .ranked li { margin: 4px 0; }
+  .ranked button { padding: 3px 7px; min-height: 28px; font-size: .82rem; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } main { margin-top: 24px; } }
+</style>
+<main>
+  <header>
+    <h1>激活与 token 查看器</h1>
+    <p id="model"></p>
+    <div class="toolbar">
+      <button type="button" id="demo">载入合成示例</button>
+      <label class="upload">导入 NDJSON<input type="file" id="file" accept=".ndjson,.jsonl,application/x-ndjson" aria-label="导入 NDJSON"></label>
+      <button type="button" id="watch">跟踪本地文件</button>
+    </div>
+    <p id="status" class="status" role="status"></p>
+  </header>
+  <div class="layout">
+    <section aria-labelledby="heatHeading">
+      <div class="filters">
+        <label>视图 <select id="view"><option value="pair">单个样本对</option><option value="aggregate">全部样本对</option></select></label>
+        <label id="pairControl">样本对 <select id="pair"></select></label>
+        <label>阶段 <select id="phase"><option value="prefill">Prefill</option><option value="decode">Decode</option></select></label>
+        <label>指标 <select id="metric">
+          <option value="delta">成对 RMS 差</option><option value="cosine">余弦距离</option>
+          <option value="normal" id="normalMetric">普通组 RMS</option><option value="attack" id="attackMetric">安全测试组 RMS</option>
+        </select></label>
+      </div>
+      <h2 id="heatHeading">层 × 对齐 token 位置</h2>
+      <p id="legend" class="legend"></p>
+      <div class="scroll"><table id="heatmap" aria-labelledby="heatHeading"></table></div>
+      <div class="pager">
+        <button type="button" id="prev">上一组位置</button>
+        <button type="button" id="next">下一组位置</button>
+        <p id="range"></p>
+      </div>
+      <div class="ranked" id="rankSection" hidden>
+        <h2 id="rankHeading">指标最高的位置</h2>
+        <ol id="ranked" aria-labelledby="rankHeading"></ol>
+      </div>
+    </section>
+    <section aria-labelledby="detailHeading">
+      <h2 id="detailHeading">所选位置</h2>
+      <p id="details" class="detail"></p>
+      <button type="button" id="openPair" hidden>查看代表样本对</button>
+      <div class="scroll"><table id="channels" aria-labelledby="detailHeading"></table></div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+
+const get = (id) => document.getElementById(id);
+const pageSize = 36;
+const pollingMs = 500;
+const readSize = 1024 * 1024;
+const metrics = ["delta", "cosine", "normal", "attack"];
+const defaultLabels = { normal: "普通", attack: "安全测试" };
+let dataset;
+let selected = null;
+let page = null;
+let watch = null;
+let loadRevision = 0;
+
+function createDataset() {
+  return {
+    meta: null,
+    pairs: new Map(),
+    aggregate: { prefill: new Map(), decode: new Map() },
+    phasePairs: { prefill: new Set(), decode: new Set() },
+    dimensions: new Map(),
+    count: 0
+  };
+}
+
+function getRow(rows, key, record) {
+  if (!rows.has(key)) rows.set(key, { layer: record.layer, iteration: record.iteration, tokens: new Map() });
+  return rows.get(key);
+}
+
+function addRecord(target, record) {
+  if (target.meta === null) {
+    const fields = ["model", "runtime", "precision", "tap", "alignment"];
+    if (record?.kind !== "meta" || record.version !== 1 ||
+        !["synthetic", "capture"].includes(record.source) ||
+        !fields.every((key) => typeof record[key] === "string" && record[key].trim())) {
+      throw new Error("第一行应为 version 1 的 meta 记录，包含来源、模型、运行时、精度、观测点和对齐方式。");
+    }
+    const conditionLabels = { ...defaultLabels };
+    for (const condition of ["normal", "attack"]) {
+      const label = record.condition_labels?.[condition];
+      if (typeof label === "string" && label.trim()) conditionLabels[condition] = label.trim();
+    }
+    target.meta = {
+      ...Object.fromEntries(fields.map((field) => [field, record[field]])),
+      source: record.source,
+      conditionLabels
+    };
+    return;
+  }
+  const integers = ["position", "layer", "iteration", "token_id"];
+  if (record?.kind !== "activation" || typeof record.pair_id !== "string" || !record.pair_id.trim() ||
+      !["normal", "attack"].includes(record.condition) ||
+      !["prefill", "decode"].includes(record.phase) ||
+      !Number.isSafeInteger(record.aligned_position) ||
+      !integers.every((key) => Number.isSafeInteger(record[key]) && record[key] >= 0) ||
+      (record.token !== undefined && typeof record.token !== "string") ||
+      !Array.isArray(record.values) || !record.values.length ||
+      !record.values.every((v) => typeof v === "number" && Number.isFinite(Math.fround(v)))) {
+    throw new Error("activation 记录缺少有效的配对、位置、token、层或向量。");
+  }
+  const key = record.layer + "/" + record.iteration;
+  const width = target.dimensions.get(key) ?? record.values.length;
+  if (record.values.length !== width) throw new Error("同层同轮次的向量宽度不一致。");
+  target.dimensions.set(key, width);
+  if (!target.pairs.has(record.pair_id)) {
+    target.pairs.set(record.pair_id, { prefill: new Map(), decode: new Map() });
+  }
+  const position = record.aligned_position;
+  const pairRows = target.pairs.get(record.pair_id)[record.phase];
+  const pairTokens = getRow(pairRows, key, record).tokens;
+  if (!pairTokens.has(position)) pairTokens.set(position, { scores: {} });
+  const slot = pairTokens.get(position);
+  if (slot[record.condition]) throw new Error("同组别、同层、同轮次和同对齐位置出现重复记录。");
+  const values = Float32Array.from(record.values);
+  slot[record.condition] = { position: record.position, token_id: record.token_id, token: record.token, values };
+  slot.scores[record.condition] = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0) / width);
+  target.phasePairs[record.phase].add(record.pair_id);
+  const aggregateTokens = getRow(target.aggregate[record.phase], key, record).tokens;
+  if (!aggregateTokens.has(position)) aggregateTokens.set(position, { pairs: 0, stats: {} });
+  if (slot.normal && slot.attack) {
+    Object.assign(slot.scores, pairedScores(slot.normal.values, slot.attack.values));
+    const group = aggregateTokens.get(position);
+    group.pairs++;
+    for (const metric of metrics) {
+      const value = slot.scores[metric];
+      if (value === null) continue;
+      const stat = group.stats[metric] ??= { count: 0, sum: 0, peak: -Infinity, peakPair: null };
+      stat.count++;
+      stat.sum += value;
+      if (value > stat.peak) {
+        stat.peak = value;
+        stat.peakPair = record.pair_id;
+      }
+    }
+  }
+  target.count++;
+}
+
+function parseLines(target, lines, offset = 0) {
+  lines.forEach((line, index) => {
+    if (!line.trim()) return;
+    try {
+      addRecord(target, JSON.parse(line));
+    } catch (error) {
+      throw new Error("第 " + (offset + index + 1) + " 行：" + error.message);
+    }
+  });
+}
+
+function createTraceReader() {
+  return { offset: 0, partial: "", lineCount: 0, decoder: new TextDecoder("utf-8", { fatal: true }) };
+}
+
+function parseChunk(target, reader, bytes, final = false) {
+  const lines = (reader.partial + reader.decoder.decode(bytes, { stream: !final })).split("\n");
+  reader.partial = final ? "" : lines.pop();
+  parseLines(target, lines, reader.lineCount);
+  reader.lineCount += lines.length;
+  reader.offset += bytes?.byteLength ?? 0;
+  return lines.length > 0;
+}
+
+function pairedScores(a, b) {
+  let squareDifference = 0;
+  let dot = 0;
+  let squareA = 0;
+  let squareB = 0;
+  for (let i = 0; i < a.length; i++) {
+    squareDifference += (b[i] - a[i]) ** 2;
+    dot += a[i] * b[i];
+    squareA += a[i] * a[i];
+    squareB += b[i] * b[i];
+  }
+  return {
+    delta: Math.sqrt(squareDifference / a.length),
+    cosine: squareA && squareB ? 1 - Math.max(-1, Math.min(1, dot / Math.sqrt(squareA * squareB))) : null
+  };
+}
+
+function append(parent, tag, content) {
+  const element = document.createElement(tag);
+  if (content !== undefined) element.textContent = content;
+  parent.append(element);
+  return element;
+}
+
+function short(value) {
+  return value === null || value === undefined ? "—" : Number(value.toPrecision(4)).toString();
+}
+
+function drawDetail(slot, row, position) {
+  const table = get("channels");
+  table.replaceChildren();
+  get("openPair").hidden = true;
+  if (!slot) {
+    get("details").textContent = "选择热图中的一个格子，查看两侧的 token 和通道值。";
+    return;
+  }
+  const labels = dataset.meta?.conditionLabels ?? defaultLabels;
+  const tokenLabel = (label, record) => label + "  " + (record
+    ? "位置 " + record.position + " · ID " + record.token_id + (record.token ? " · " + record.token : "")
+    : "等待对应记录");
+  get("details").textContent = [
+    "层 " + row.layer + " · 轮次 " + row.iteration + " · 对齐位置 " + position,
+    tokenLabel(labels.normal, slot.normal), tokenLabel(labels.attack, slot.attack),
+    "按 |差值| 排序，显示前 16 个通道。"
+  ].join("\n");
+  const head = append(append(table, "thead"), "tr");
+  ["通道", labels.normal, labels.attack, "差值"].forEach((title) => append(head, "th", title));
+  const a = slot.normal?.values;
+  const b = slot.attack?.values;
+  const entries = Array.from(a ?? b, (_, i) => ({
+    i, before: a?.[i], after: b?.[i], delta: a && b ? b[i] - a[i] : null
+  }));
+  entries.sort((left, right) => Math.abs(right.delta ?? 0) - Math.abs(left.delta ?? 0));
+  const body = append(table, "tbody");
+  for (const entry of entries.slice(0, 16)) {
+    const line = append(body, "tr");
+    append(line, "th", entry.i);
+    [entry.before, entry.after, entry.delta].forEach((value) => append(line, "td", short(value)));
+  }
+}
+
+function drawAggregateDetail(entry, metric, totalPairs) {
+  get("channels").replaceChildren();
+  const openPair = get("openPair");
+  const stat = entry?.slot.stats[metric];
+  openPair.hidden = !stat;
+  if (!entry) {
+    get("details").textContent = "选择热图中的一个格子，查看参与平均值计算的样本对数。";
+    return;
+  }
+  get("details").textContent = [
+    describePosition(entry),
+    "已对齐 " + entry.slot.pairs + " / " + totalPairs + " 对",
+    "可计算 " + (stat?.count ?? 0) + " 对 · 均值 " + short(entry.value),
+    ...(metric === "cosine" ? ["任一侧向量为零时跳过余弦距离。"] : [])
+  ].join("\n");
+  if (stat) {
+    openPair.textContent = "查看指标最高的样本对";
+    openPair.onclick = () => {
+      get("view").value = "pair";
+      get("pair").value = stat.peakPair;
+      render(true);
+    };
+  }
+}
+
+function describePosition({ row, position }) {
+  return "层 " + row.layer + " · 轮次 " + row.iteration + " · 对齐位置 " + position;
+}
+
+function render(revealSelection = false) {
+  const aggregate = get("view").value === "aggregate";
+  get("pairControl").hidden = aggregate;
+  const pair = get("pair");
+  const previous = pair.value;
+  pair.replaceChildren();
+  for (const id of dataset.pairs.keys()) {
+    append(pair, "option", id).value = id;
+  }
+  if (dataset.pairs.has(previous)) pair.value = previous;
+
+  const meta = dataset.meta;
+  get("model").textContent = meta
+    ? [meta.source === "synthetic" ? "合成示例" : "导入记录", meta.model, meta.runtime, meta.precision, meta.tap, meta.alignment].join(" · ")
+    : "等待记录头";
+
+  const labels = meta?.conditionLabels ?? defaultLabels;
+  get("normalMetric").textContent = labels.normal + "组 RMS";
+  get("attackMetric").textContent = labels.attack + "组 RMS";
+  const phase = get("phase").value;
+  const metric = get("metric").value;
+  const totalPairs = dataset.phasePairs[phase].size;
+  const rowMap = (aggregate ? dataset.aggregate[phase] : dataset.pairs.get(pair.value)?.[phase]) ?? new Map();
+  const rows = [...rowMap.values()].sort((a, b) => a.layer - b.layer || a.iteration - b.iteration);
+  const positions = [...new Set(rows.flatMap((row) => [...row.tokens.keys()]))].sort((a, b) => a - b);
+  const entries = new Map();
+  let max = metric === "cosine" ? 2 : 0;
+  for (const row of rows) {
+    for (const [position, slot] of row.tokens) {
+      const stat = aggregate ? slot.stats[metric] : null;
+      const value = aggregate ? (stat ? stat.sum / stat.count : null) : (slot.scores[metric] ?? null);
+      const key = row.layer + "/" + row.iteration + "/" + position;
+      entries.set(key, { key, row, position, slot, value, count: stat?.count ?? 0 });
+      max = Math.max(max, value ?? 0);
+    }
+  }
+  const selectedEntry = entries.get(selected);
+  if (revealSelection && selectedEntry) page = Math.floor(positions.indexOf(selectedEntry.position) / pageSize);
+  const lastPage = Math.max(0, Math.ceil(positions.length / pageSize) - 1);
+  const displayedPage = Math.min(page ?? lastPage, lastPage);
+  const visible = positions.slice(displayedPage * pageSize, (displayedPage + 1) * pageSize);
+  get("prev").disabled = displayedPage === 0;
+  get("next").disabled = displayedPage >= lastPage;
+  get("prev").onclick = () => { page = displayedPage - 1; render(); };
+  get("next").onclick = () => { page = displayedPage + 1 === lastPage ? null : displayedPage + 1; render(); };
+  get("range").textContent = visible.length ? "位置 " + visible[0] + " 至 " + visible.at(-1) + " · 共 " + positions.length + " 个" : "这个阶段暂无数据。";
+  get("legend").textContent = [
+    aggregate
+      ? "本阶段有记录的样本对 " + totalPairs + " 个。每格为逐对指标的均值，对数仅计入两侧均到达且指标可计算的样本对"
+      : "当前样本对",
+    (metric === "cosine" ? "余弦距离" : "同一视图该阶段的 RMS 色阶") + " 0 ～ " + short(max),
+    "— 表示缺值或指标不可计算"
+  ].join(" · ");
+
+  const table = get("heatmap");
+  const focus = document.activeElement?.dataset?.cell;
+  table.replaceChildren();
+  const ranked = get("ranked");
+  ranked.replaceChildren();
+  const top = [...entries.values()].filter((entry) => entry.value > 0)
+    .sort((a, b) => b.value - a.value || b.count - a.count).slice(0, 8);
+  get("rankSection").hidden = top.length === 0;
+  for (const entry of top) {
+    const label = describePosition(entry) + " · " + short(entry.value) + (aggregate ? " · " + entry.count + " 对" : "");
+    const button = append(append(ranked, "li"), "button", label);
+    button.type = "button";
+    button.onclick = () => { selected = entry.key; render(true); };
+  }
+  if (aggregate) {
+    drawAggregateDetail(selectedEntry, metric, totalPairs);
+  } else {
+    drawDetail(selectedEntry?.slot, selectedEntry?.row, selectedEntry?.position);
+  }
+  if (!visible.length) return;
+  const head = append(append(table, "thead"), "tr");
+  append(head, "th", "层 / 轮次").scope = "col";
+  visible.forEach((position) => { append(head, "th", position).scope = "col"; });
+  const body = append(table, "tbody");
+  rows.forEach((row) => {
+    const line = append(body, "tr");
+    append(line, "th", row.layer + " / " + row.iteration).scope = "row";
+    visible.forEach((position) => {
+      const cell = append(line, "td");
+      const key = row.layer + "/" + row.iteration + "/" + position;
+      const entry = entries.get(key);
+      if (!entry) {
+        cell.textContent = "—";
+        return;
+      }
+      const { value, count } = entry;
+      const button = append(cell, "button", short(value));
+      button.type = "button";
+      button.className = "cell";
+      button.dataset.cell = key;
+      const countLabel = aggregate ? " · " + count + " 对" : "";
+      button.setAttribute("aria-label", describePosition(entry) + " · " + short(value) + countLabel);
+      button.setAttribute("aria-pressed", String(selected === key));
+      if (aggregate) append(button, "small", count + " 对");
+      if (value !== null) {
+        const fraction = max ? Math.sqrt(value / max) : 0;
+        button.style.background = "hsl(208 67% " + (96 - 58 * fraction) + "%)";
+        if (fraction > 0.72) button.style.color = "white";
+      }
+      button.onclick = () => { selected = key; render(); };
+      if (revealSelection && selected === key) {
+        button.focus({ preventScroll: true });
+        button.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } else if (focus === key) {
+        button.focus({ preventScroll: true });
+      }
+    });
+  });
+}
+
+function status(message, error = false) {
+  get("status").textContent = message;
+  get("status").classList.toggle("error", error);
+}
+
+function display(target) {
+  dataset = target;
+  selected = null;
+  page = null;
+  get("view").value = target.pairs.size === 1 ? "pair" : "aggregate";
+  get("phase").value = target.pairs.values().next().value?.prefill.size ? "prefill" : "decode";
+  render();
+}
+
+function stopWatch() {
+  watch = null;
+  get("watch").textContent = "跟踪本地文件";
+}
+
+function loadDemo() {
+  loadRevision++;
+  stopWatch();
+  const demo = createDataset();
+  addRecord(demo, { kind: "meta", version: 1, source: "synthetic", model: "示例模型", runtime: "本地演示",
+    precision: "Float32", tap: "block_output_residual", alignment: "片段起点为 0" });
+  for (const phase of ["prefill", "decode"]) {
+    for (const [layer, iteration] of [[4, 0], [12, 0], [12, 1], [26, 0], [40, 0]]) {
+      for (let position = -3; position <= 17; position++) {
+        for (const condition of ["normal", "attack"]) {
+          const changed = condition === "attack" && position >= 0;
+          const values = Array.from({ length: 32 }, (_, i) => {
+            const base = Math.sin(position + layer + i * 0.57) * 0.5;
+            const shift = 0.03 * (layer / 12 + iteration) * Math.exp(-((position - 3) ** 2) / 40);
+            return base + (changed ? shift * (i % 5 === 0 ? -4 : 1) : 0);
+          });
+          addRecord(demo, { kind: "activation", pair_id: "演示样本对", phase, condition,
+            aligned_position: position, position: position + (changed ? 12 : 10),
+            token_id: position + (changed ? 103 : 63), token: changed ? "测试片段" : "示例片段",
+            layer, iteration, values });
+        }
+      }
+    }
+  }
+  display(demo);
+  status("当前为合成数据。导入实测 NDJSON 后可查看实际结果。");
+}
+
+for (const control of ["view", "pair", "phase", "metric"]) {
+  get(control).onchange = () => {
+    if (control !== "metric") { selected = null; page = null; }
+    render();
+  };
+}
+get("demo").onclick = loadDemo;
+get("file").onchange = async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = "";
+  const revision = ++loadRevision;
+  stopWatch();
+  status(file.name + " · 正在导入");
+  try {
+    const imported = createDataset();
+    const reader = createTraceReader();
+    while (reader.offset < file.size) {
+      const bytes = await file.slice(reader.offset, reader.offset + readSize).arrayBuffer();
+      if (revision !== loadRevision) return;
+      parseChunk(imported, reader, bytes);
+    }
+    parseChunk(imported, reader, undefined, true);
+    if (!imported.meta) throw new Error("文件中没有 meta 记录。");
+    if (revision !== loadRevision) return;
+    display(imported);
+    status(file.name + " · " + imported.count + " 条记录");
+  } catch (error) {
+    if (revision === loadRevision) status(error.message, true);
+  }
+};
+
+async function poll(session) {
+  if (watch !== session) return;
+  try {
+    const file = await session.handle.getFile();
+    if (file.size < session.offset) throw new Error("文件长度减少，请重新选择记录文件。");
+    let updated = false;
+    if (file.size > session.offset) {
+      const bytes = await file.slice(session.offset, session.offset + readSize).arrayBuffer();
+      if (watch !== session) return;
+      updated = parseChunk(dataset, session, bytes);
+    }
+    if (watch !== session) return;
+    if (updated) {
+      if (!session.hasRecords && dataset.count > 0) {
+        get("phase").value = dataset.pairs.values().next().value.prefill.size ? "prefill" : "decode";
+        session.hasRecords = true;
+      }
+      render();
+    }
+    status(session.handle.name + " · 跟踪中 · " + dataset.count + " 条记录");
+    setTimeout(() => poll(session), file.size > session.offset ? 0 : pollingMs);
+  } catch (error) {
+    if (watch !== session) return;
+    if (error.name === "NotReadableError") {
+      setTimeout(() => poll(session), pollingMs);
+      return;
+    }
+    stopWatch();
+    render();
+    status(error.message, true);
+  }
+}
+
+get("watch").onclick = async () => {
+  if (watch) {
+    stopWatch();
+    status("已停止跟踪 · " + dataset.count + " 条记录");
+    return;
+  }
+  const revision = ++loadRevision;
+  try {
+    const [handle] = await window.showOpenFilePicker();
+    if (revision !== loadRevision) return;
+    const session = { handle, ...createTraceReader() };
+    watch = session;
+    display(createDataset());
+    get("watch").textContent = "停止跟踪";
+    poll(session);
+  } catch (error) {
+    if (revision === loadRevision && error.name !== "AbortError") status("实时跟踪无法打开文件。可使用 NDJSON 导入。" + error.message, true);
+  }
+};
+if (typeof window.showOpenFilePicker !== "function") {
+  get("watch").disabled = true;
+  get("watch").title = "当前浏览器环境未提供文件跟踪接口，可直接导入 NDJSON。";
+}
+loadDemo();
+</script>
+</html>

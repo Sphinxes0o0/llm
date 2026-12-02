@@ -1,0 +1,28 @@
+# 实验工作记录
+
+## 2026-12-02
+
+### SingProbe 激活观测
+
+- 本地业务模型选用 `unsloth/Qwen3.5-2B-GGUF` 的 `Q4_K_M` 量化文件。先用 llama.cpp 采集 prefill 和 decode 激活，按层及 token 对齐比较安全测试输入与普通输入，再通过查看器观察差异。[业务模型 GGUF](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/blob/main/Qwen3.5-2B-Q4_K_M.gguf)
+- 本机 llama.cpp CPU 已在 Nomic Embed Text v1.5 Q4_K_M 上采集输入侧 prefill 激活，共 120 条记录，取第 3、6、9 层的 768 维向量。同输入复测的最大 RMS 差为 0，替换一个普通词后的峰值为 0.535142。这是采集和差分链路的验证。
+- 常驻采集器已在 Nomic 上实测两组共 120 条 prefill 记录，同输入复跑的最大 RMS 差为 0，无害换词为 0.625716，产物为 `runs/singprobe/nomic-live-smoke.ndjson`。查看器可随 NDJSON 追加刷新，并按层和 token 汇总配对 RMS、余弦距离、有效配对数和差异排行。已通过模拟 DOM 验证汇总与追加刷新，本机 Chrome 无头进程未成功启动。目标 Qwen3.5-2B GGUF 下载、模型 prefill/decode、QAIRT/HTP 图和 OPPO 真机观测均待实测。
+- 官方 SingProbe 评分作为后续验证。对照 Qwen3.5-2B 官方探针所需的层号、张量位置和归一化，对齐 token 后比较参考特征与探针分数。Gemma 4 E4B 探针也是单独的兼容性验证项。[Qwen3.5-2B 官方探针](https://huggingface.co/inclusionAI/Qwen3.5-2B-singprobe)
+- [GGUF 采集与探针对齐](research/singprobe-gguf-capture.md) · [QAIRT/QNN 观测方案](qairt-activation-observability.md) · [交互查看器](qairt-activation-viewer.html)
+
+### SingGuard Loop Transformer
+
+- 第一轮以 `inclusionAI/SingGuard-NSFA-2B` 为独立审核模型。从团队发布的 `NSFA_Query_Multilingual` 中取同一批 200 条文本，比较标准查询风险分类与中间层共享权重、固定两轮的原型。首轮使用现有权重，记录分类结果与耗时，再根据结果选择训练调整。[SingGuard-NSFA-2B](https://huggingface.co/inclusionAI/SingGuard-NSFA-2B) · [官方 NSFA 评测集](https://huggingface.co/datasets/inclusionAI/NSFA_Benchmarks)
+- 实现 200 条的确定性抽样、官方五个查询分类头，以及零基第 8–11 层的固定两轮原型。用测试数据验证了 100/100 样本结构、层重放、缓存拒绝和指标计算。本机 HF CLI 无法解析 `huggingface.co`，默认缓存中没有完整 NSFA-2B 和官方查询集。正式抽样、200 条分类对照及训练仍待运行。
+- [研究课题与复现步骤](research/singguard-loop-transformer-research-topic.md) · [抽样脚本](research/prepare-nsfa.py) · [分类对比脚本](research/qwen-nsfa-loop-compare.py)
+
+### Git 与复现记录
+
+用户已初始化本地 `main`。首批待提交文件包括研究文档、采集源码和交互查看器。本次会话执行 `git add` 时，沙箱禁止创建 `.git/index.lock`，首个提交尚未写入。上游副本、模型权重、原始样本和逐样本激活记录保留为本地忽略文件。
+
+每次完成可复现的基线、循环结构或训练配置调整时单独提交，记录以下信息。
+
+- 代码提交、模型与 tokenizer 的仓库和修订号，以及 checkpoint、精度、推理框架版本和设备。
+- 数据集来源、修订号、划分、样本 ID 或清单摘要、标签映射和随机种子。
+- 循环层范围、循环轮数、上下文和解码设定。涉及训练时附训练配置、步数和 checkpoint 标识。
+- 记录完成与失败的样本数、分类指标、配对结果和耗时。涉及激活对比时注明张量类型、层号、token 对齐方式和汇总指标。
