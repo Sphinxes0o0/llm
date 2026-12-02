@@ -253,8 +253,9 @@ function drawDetail(slot, row, position) {
   const table = get("channels");
   table.replaceChildren();
   get("openPair").hidden = true;
+  const unit = dataset.meta?.tap === "qwen35_ffn_swiglu" ? "FFN 单元" : "通道";
   if (!slot) {
-    get("details").textContent = "选择热图中的一个格子，查看两侧的 token 和通道值。";
+    get("details").textContent = "选择热图中的一个格子，查看两侧的 token 和" + unit + "值。";
     return;
   }
   const labels = dataset.meta?.conditionLabels ?? defaultLabels;
@@ -264,10 +265,10 @@ function drawDetail(slot, row, position) {
   get("details").textContent = [
     "层 " + row.layer + " · 轮次 " + row.iteration + " · 对齐位置 " + position,
     tokenLabel(labels.normal, slot.normal), tokenLabel(labels.attack, slot.attack),
-    "按 |差值| 排序，显示前 16 个通道。"
+    "按 |差值| 排序，显示前 16 个" + unit + "。"
   ].join("\n");
   const head = append(append(table, "thead"), "tr");
-  ["通道", labels.normal, labels.attack, "差值"].forEach((title) => append(head, "th", title));
+  [unit, labels.normal, labels.attack, "差值"].forEach((title) => append(head, "th", title));
   const a = slot.normal?.values;
   const b = slot.attack?.values;
   const entries = Array.from(a ?? b, (_, i) => ({

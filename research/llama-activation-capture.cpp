@@ -15,24 +15,33 @@
 #include <vector>
 
 constexpr size_t max_text_bytes = 16384;
+constexpr int qwen35_2b_ffn_width = 6144;
 
-struct EncoderTap {
-    std::string bias;
+struct TensorTap {
+    std::string name;
     std::vector<float> values;
     bool captured = false;
 };
 
-struct EncoderTaps {
+struct GraphTaps {
     int width;
     int rows;
-    std::vector<EncoderTap> taps;
+    bool swiglu;
+    std::vector<TensorTap> taps;
 };
 
-bool capture_encoder_tensor(ggml_tensor * tensor, bool ask, void * data) {
-    auto & state = *static_cast<EncoderTaps *>(data);
-    if (tensor->op != GGML_OP_ADD || tensor->src[1] == nullptr) return !ask;
+bool capture_graph_tensor(ggml_tensor * tensor, bool ask, void * data) {
+    auto & state = *static_cast<GraphTaps *>(data);
+    const char * name;
+    if (state.swiglu) {
+        if (tensor->op != GGML_OP_GLU || ggml_get_glu_op(tensor) != GGML_GLU_OP_SWIGLU) return !ask;
+        name = tensor->name;
+    } else {
+        if (tensor->op != GGML_OP_ADD || tensor->src[1] == nullptr) return !ask;
+        name = tensor->src[1]->name;
+    }
     for (auto & tap : state.taps) {
-        if (tap.bias != tensor->src[1]->name) continue;
+        if (tap.name != name) continue;
         const bool shape_matches = tensor->type == GGML_TYPE_F32 && ggml_is_contiguous(tensor)
             && tensor->ne[0] == state.width && tensor->ne[1] == state.rows
             && tensor->ne[2] == 1 && tensor->ne[3] == 1;
@@ -109,12 +118,13 @@ Model load_model(const char * model_path) {
 }
 
 void run(llama_model * model, std::string_view prompt, const char * suffix,
-         const std::vector<int> & layers, bool token_text) {
+         const std::vector<int> & layers, bool token_text, bool swiglu) {
     char architecture[64] = {};
     llama_model_meta_val_str(model, "general.architecture", architecture, sizeof(architecture));
     const bool encoder = std::strcmp(architecture, "nomic-bert") == 0;
-    if (!encoder && std::strcmp(architecture, "qwen35") != 0) {
-        throw std::runtime_error("this capture harness supports qwen35 layer inputs and Nomic BERT block outputs");
+    const bool qwen35 = std::strcmp(architecture, "qwen35") == 0;
+    if ((!encoder && !qwen35) || (swiglu && !qwen35)) {
+        throw std::runtime_error("unsupported model architecture for this activation tap");
     }
     const llama_vocab * vocab = llama_model_get_vocab(model);
     auto input = tokenize(vocab, prompt, true);
@@ -123,14 +133,13 @@ void run(llama_model * model, std::string_view prompt, const char * suffix,
         || (encoder && !continuation.empty())) {
         throw std::runtime_error("use 1 to 256 prompt tokens and at most 512 total tokens; encoder suffix must be empty");
     }
-    const int width = llama_model_n_embd(model);
-    EncoderTaps encoder_taps{width, static_cast<int>(input.size()), {}};
+    const int width = swiglu ? qwen35_2b_ffn_width : llama_model_n_embd(model);
+    const bool graph_tap = encoder || swiglu;
+    GraphTaps graph_taps{width, 0, swiglu, {}};
     for (int layer : layers) {
         if (layer >= llama_model_n_layer(model)) throw std::runtime_error("invalid model layer");
-        if (encoder) {
-            encoder_taps.taps.push_back({"blk." + std::to_string(layer) + ".layer_output_norm.bias",
-                                        std::vector<float>(input.size() * width)});
-        }
+        if (encoder) graph_taps.taps.push_back({"blk." + std::to_string(layer) + ".layer_output_norm.bias", {}});
+        if (swiglu) graph_taps.taps.push_back({"ffn_swiglu-" + std::to_string(layer), {}});
     }
     auto context_params = llama_context_default_params();
     context_params.n_ctx = 512;
@@ -141,18 +150,23 @@ void run(llama_model * model, std::string_view prompt, const char * suffix,
     context_params.op_offload = false;
     context_params.embeddings = encoder;
     context_params.pooling_type = LLAMA_POOLING_TYPE_NONE;
-    if (encoder) {
-        context_params.cb_eval = capture_encoder_tensor;
-        context_params.cb_eval_user_data = &encoder_taps;
+    if (graph_tap) {
+        context_params.cb_eval = capture_graph_tensor;
+        context_params.cb_eval_user_data = &graph_taps;
     }
     std::unique_ptr<llama_context, decltype(&llama_free)> ctx(
         llama_init_from_model(model, context_params), llama_free);
     if (!ctx) throw std::runtime_error("could not initialize llama.cpp CPU context");
-    if (!encoder) {
+    if (!graph_tap) {
         for (int layer : layers) llama_set_embeddings_layer_inp(ctx.get(), layer, true);
     }
     std::cout << std::setprecision(std::numeric_limits<float>::max_digits10);
     auto execute = [&](std::vector<llama_token> & tokens, int start, const char * phase) {
+        graph_taps.rows = static_cast<int>(tokens.size());
+        for (auto & tap : graph_taps.taps) {
+            tap.captured = false;
+            tap.values.resize(tokens.size() * width);
+        }
         auto batch = llama_batch_get_one(tokens.data(), tokens.size());
         std::vector<int8_t> outputs(tokens.size(), 1);
         batch.logits = outputs.data();
@@ -161,8 +175,8 @@ void run(llama_model * model, std::string_view prompt, const char * suffix,
         llama_synchronize(ctx.get());
         for (size_t i = 0; i < layers.size(); ++i) {
             const float * values = nullptr;
-            if (encoder && encoder_taps.taps[i].captured) values = encoder_taps.taps[i].values.data();
-            if (!encoder) values = llama_get_embeddings_layer_inp(ctx.get(), layers[i]);
+            if (graph_tap && graph_taps.taps[i].captured) values = graph_taps.taps[i].values.data();
+            if (!graph_tap) values = llama_get_embeddings_layer_inp(ctx.get(), layers[i]);
             write_rows(vocab, tokens, start, phase, layers[i], values, width, token_text);
         }
     };
@@ -174,7 +188,7 @@ void run(llama_model * model, std::string_view prompt, const char * suffix,
     if (!std::cout) throw std::runtime_error("could not write activation records");
 }
 
-void run_stream(llama_model * model, const char * suffix, const std::vector<int> & layers) {
+void run_stream(llama_model * model, const char * suffix, const std::vector<int> & layers, bool swiglu) {
     for (std::string header; std::getline(std::cin, header);) {
         size_t length = 0;
         const char * limit = header.data() + header.size();
@@ -184,7 +198,7 @@ void run_stream(llama_model * model, const char * suffix, const std::vector<int>
         }
         std::string prompt(length, '\0');
         if (!std::cin.read(prompt.data(), length)) throw std::runtime_error("truncated capture frame");
-        run(model, prompt, suffix, layers, false);
+        run(model, prompt, suffix, layers, false, swiglu);
         std::cout << "{\"kind\":\"end_case\"}\n" << std::flush;
     }
     if (!std::cin.eof()) throw std::runtime_error("could not read capture frames");
@@ -193,7 +207,9 @@ void run_stream(llama_model * model, const char * suffix, const std::vector<int>
 int main(int argc, char ** argv) {
     if (argc < 5) {
         std::fprintf(stderr, "Usage: %s MODEL.gguf PROMPT FIXED_CONTINUATION LAYER [LAYER...]\n"
-                             "       %s --stdin MODEL.gguf FIXED_CONTINUATION LAYER [LAYER...]\n", argv[0], argv[0]);
+                             "       %s --stdin MODEL.gguf FIXED_CONTINUATION LAYER [LAYER...]\n"
+                             "       %s --stdin-ffn MODEL.gguf FIXED_CONTINUATION LAYER [LAYER...]\n",
+                     argv[0], argv[0], argv[0]);
         return 2;
     }
     try {
@@ -210,10 +226,11 @@ int main(int argc, char ** argv) {
         }
         llama_backend_init();
         {
-            const bool stream = std::strcmp(argv[1], "--stdin") == 0;
+            const bool swiglu = std::strcmp(argv[1], "--stdin-ffn") == 0;
+            const bool stream = swiglu || std::strcmp(argv[1], "--stdin") == 0;
             const auto model = load_model(argv[stream ? 2 : 1]);
-            if (stream) run_stream(model.get(), argv[3], layers);
-            else run(model.get(), argv[2], argv[3], layers, true);
+            if (stream) run_stream(model.get(), argv[3], layers, swiglu);
+            else run(model.get(), argv[2], argv[3], layers, true, false);
         }
         llama_backend_free();
         return 0;

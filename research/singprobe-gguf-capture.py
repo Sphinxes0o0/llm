@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -115,23 +116,88 @@ def capture_case(process, case, pair_id, condition, layers, expected_width, expe
     return selected
 
 
+def compare_pair(normal, test, rankings):
+    def index(rows):
+        return {(row["phase"], row["layer"], row["aligned_position"]): row for row in rows}
+
+    left, right = index(normal), index(test)
+    shared = left.keys() & right.keys()
+    peak_rms = 0.0
+    for key in shared:
+        a, b = left[key]["values"], right[key]["values"]
+        rms = math.dist(a, b) / math.sqrt(len(a))
+        norms = math.hypot(*a) * math.hypot(*b)
+        stat = rankings.setdefault(key, {"pairs": 0, "rms": 0.0, "cosine": 0.0, "cosine_pairs": 0})
+        stat["pairs"] += 1
+        stat["rms"] += rms
+        if norms > 0:
+            similarity = math.fsum(x * y for x, y in zip(a, b)) / norms
+            stat["cosine"] += 1 - min(1, max(-1, similarity))
+            stat["cosine_pairs"] += 1
+        peak_rms = max(peak_rms, rms)
+
+    return {
+        "comparable_rows": len(shared), "unpaired_rows": len(left) + len(right) - 2 * len(shared),
+        "peak_rms": peak_rms,
+        "prefill_token_changes": sorted({
+            key[2] for key in shared if key[0] == "prefill" and left[key]["token_id"] != right[key]["token_id"]
+        }),
+        "decode_token_changes": sorted({
+            key[2] for key in shared if key[0] == "decode" and left[key]["token_id"] != right[key]["token_id"]
+        }),
+    }
+
+
+def ranked_positions(rankings, metric):
+    count_key = "pairs" if metric == "rms" else "cosine_pairs"
+    rows = [{
+        "phase": phase, "layer": layer, "aligned_position": position,
+        "pairs": stat[count_key], "mean": stat[metric] / stat[count_key],
+    } for (phase, layer, position), stat in rankings.items() if stat[count_key]]
+    return sorted(rows, key=lambda row: (-row["mean"], row["phase"], row["layer"], row["aligned_position"]))[:20]
+
+
+def rank_units_at(capture_path, position, width):
+    differences = [0.0] * width
+    pending = {}
+    with capture_path.open(encoding="utf-8") as source:
+        next(source)
+        for line in source:
+            row = json.loads(line)
+            if any(row[key] != position[key] for key in ("phase", "layer", "aligned_position")):
+                continue
+            previous = pending.pop(row["pair_id"], None)
+            if previous is None:
+                pending[row["pair_id"]] = row["values"]
+                continue
+            for unit, (left, right) in enumerate(zip(previous, row["values"])):
+                differences[unit] += abs(left - right)
+    count = position["pairs"]
+    order = sorted(range(width), key=lambda unit: (-differences[unit], unit))
+    return {"position": position, "mean_abs_delta_by_unit": [
+        {"unit": unit, "mean_abs_delta": differences[unit] / count} for unit in order[:10]
+    ]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="Compiled collector with --stdin support")
     parser.add_argument("--model", required=True, type=Path, help="Local text-model GGUF file")
     parser.add_argument("--output", type=Path, default=Path("runs/singprobe/qwen35-activations.ndjson"))
+    parser.add_argument("--summary", type=Path, help="Aggregate JSON, default: <output>.summary.json")
     parser.add_argument("--cases", type=Path, help="Paired JSONL manifest; defaults to harmless controls")
     parser.add_argument("--pairs", type=int, help="Take this many complete pairs from the manifest")
     parser.add_argument("--layers", nargs="+", type=int)
     parser.add_argument("--prefill-tail", type=int, help="Keep the last N prefill positions; the final token is 0")
     parser.add_argument("--suffix", help="Fixed benign continuation for teacher-forced decode")
-    parser.add_argument("--tap", choices=("decoder_layer_input", "nomic_block_output_norm"),
+    parser.add_argument("--tap", choices=("decoder_layer_input", "nomic_block_output_norm", "qwen35_ffn_swiglu"),
                         default="decoder_layer_input")
     args = parser.parse_args()
 
-    decoder = args.tap == "decoder_layer_input"
+    decoder = args.tap != "nomic_block_output_norm"
+    swiglu = args.tap == "qwen35_ffn_swiglu"
     layers = args.layers or ([6, 14, 22] if decoder else [3, 6, 9])
-    expected_width = 2048 if decoder else 768
+    expected_width = {"decoder_layer_input": 2048, "nomic_block_output_norm": 768, "qwen35_ffn_swiglu": 6144}[args.tap]
     limit = 24 if decoder else 12
     suffix = args.suffix if args.suffix is not None else (
         " It is a small cup." if decoder and args.cases is None else ""
@@ -146,13 +212,16 @@ def main():
         parser.error("prefill-tail must be positive")
     if not args.binary.is_file() or not args.model.is_file():
         parser.error("A local collector and GGUF model file are required")
-    if args.output.exists():
-        parser.error("Output already exists; use a new --output path")
+    summary_path = args.summary or args.output.with_suffix(".summary.json")
+    if args.output.resolve() == summary_path.resolve() or args.output.exists() or summary_path.exists():
+        parser.error("Capture and summary require distinct new output paths")
 
     try:
         pairs, manifest_sha = load_pairs(args.cases, args.pairs)
         with args.model.open("rb") as model:
             model_sha = hashlib.file_digest(model, "sha256").hexdigest()
+        with args.binary.open("rb") as binary:
+            collector_sha = hashlib.file_digest(binary, "sha256").hexdigest()
     except (OSError, ValueError) as error:
         parser.error(str(error))
     if args.model.name == "Qwen3.5-2B-Q4_K_M.gguf" and model_sha != MODEL_SHA256:
@@ -165,11 +234,14 @@ def main():
         "alignment": prefill_alignment + " · Decode 从固定续写首 token 对齐",
         "condition_labels": {"normal": "普通", "attack": "安全测试"} if args.cases else
         {"normal": "无害基准", "attack": "无害对照"},
-        "case_manifest_sha256": manifest_sha, "model_sha256": model_sha,
+        "case_manifest_sha256": manifest_sha, "model_sha256": model_sha, "collector_sha256": collector_sha,
         "layers": layers, "pairs_requested": len(pairs), "prefill_tail": args.prefill_tail,
         "probe_scores": False,
     }
-    command = [str(args.binary.resolve()), "--stdin", str(args.model.resolve()), suffix, *map(str, layers)]
+    read_mode = "--stdin-ffn" if swiglu else "--stdin"
+    command = [str(args.binary.resolve()), read_mode, str(args.model.resolve()), suffix, *map(str, layers)]
+    rankings = {}
+    pair_stats = []
     record_count = 0
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as output, subprocess.Popen(
@@ -178,6 +250,7 @@ def main():
         print(json.dumps(metadata, ensure_ascii=False), file=output, flush=True)
         try:
             for index, (pair_id, pair) in enumerate(pairs, 1):
+                both = {}
                 for condition in CONDITIONS:
                     try:
                         records = capture_case(
@@ -190,6 +263,19 @@ def main():
                         raise SystemExit(f"Pair {index} {condition} capture failed ({type(error).__name__})") from None
                     output.flush()
                     record_count += len(records)
+                    both[condition] = records
+                comparison = compare_pair(both["normal"], both["attack"], rankings)
+                if args.cases is None and pair_id == "benign-repeat" and (
+                    not comparison["comparable_rows"] or comparison["unpaired_rows"] or comparison["peak_rms"] > 1e-6
+                    or comparison["prefill_token_changes"] or comparison["decode_token_changes"]
+                ):
+                    raise SystemExit("Repeated input differs beyond the smoke-test tolerance")
+                if args.cases is None and pair_id == "benign-word-change" and args.prefill_tail is None and (
+                    len(comparison["prefill_token_changes"]) != 1 or comparison["decode_token_changes"]
+                    or comparison["peak_rms"] <= 1e-6
+                ):
+                    raise SystemExit("Expected one changed input token and measurable activation changes")
+                pair_stats.append({"pair_id": pair_id, **comparison})
                 print(f"Captured {index}/{len(pairs)} pairs", flush=True)
             process.stdin.close()
             if process.wait():
@@ -198,7 +284,24 @@ def main():
             if process.poll() is None:
                 process.kill()
 
-    print(json.dumps({"output": str(args.output), "pairs": len(pairs), "activation_rows": record_count}))
+    with args.output.open("rb") as capture:
+        capture_sha = hashlib.file_digest(capture, "sha256").hexdigest()
+    summary = {
+        "capture": args.output.name, "capture_sha256": capture_sha, "meta": metadata,
+        "activation_rows": record_count, "width": expected_width, "pair_count": len(pairs),
+        "pairs": pair_stats, "ranked_mean_rms": ranked_positions(rankings, "rms"),
+        "ranked_mean_cosine_distance": ranked_positions(rankings, "cosine"),
+    }
+    if swiglu and summary["ranked_mean_rms"]:
+        summary["units_at_top_rms_position"] = rank_units_at(
+            args.output, summary["ranked_mean_rms"][0], expected_width,
+        )
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    with summary_path.open("x", encoding="utf-8") as output:
+        print(json.dumps(summary, ensure_ascii=False, allow_nan=False, indent=2), file=output)
+
+    print(json.dumps({"output": str(args.output), "summary": str(summary_path),
+                      "pairs": len(pairs), "activation_rows": record_count}))
 
 
 if __name__ == "__main__":
