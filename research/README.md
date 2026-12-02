@@ -6,13 +6,13 @@
 
 可进一步验证官方 SingProbe checkpoint 的特征与分数对齐，再评估 Query intent、Response unsafe 和 hallucination 信号。Gemma 4 E4B 官方探针和采用循环层的业务模型状态各有独立的对齐要求。[Qwen3.5-2B 官方探针](https://huggingface.co/inclusionAI/Qwen3.5-2B-singprobe)
 
-[GGUF 采集步骤与探针对齐](singprobe-gguf-capture.md) · [SingProbe 与端侧推理接入调研](singprobe-loop-llamacpp-qairt.md) · [QAIRT/QNN 激活与 token 观测](../qairt-activation-observability.md) · [交互查看器](../qairt-activation-viewer.html)
+[GGUF 采集步骤与实测](singprobe-gguf-capture.md) · [SingProbe 与端侧推理接入调研](singprobe-loop-llamacpp-qairt.md) · [QAIRT/QNN 激活与 token 观测](../qairt-activation-observability.md) · [QAIRT 本机安装](qairt-linux-setup.md) · [OPPO 真机验收](qairt-phone-preflight.md) · [交互查看器](../qairt-activation-viewer.html)
 
 ## 方向二　SingGuard 独立安全模型
 
 首轮在 `inclusionAI/SingGuard-NSFA-2B` 上验证 Loop Transformer，用官方 `NSFA_Query_Multilingual` 的 200 条文本样本比较标准风险分类与固定两轮原型。多模态、动态策略和自适应循环属于后续研究。[SingGuard-NSFA-2B](https://huggingface.co/inclusionAI/SingGuard-NSFA-2B) · [官方 NSFA 评测集](https://huggingface.co/datasets/inclusionAI/NSFA_Benchmarks)
 
-[SingGuard 引入 Loop Transformer 课题](singguard-loop-transformer-research-topic.md)
+[SingGuard 引入 Loop Transformer 课题](singguard-loop-transformer-research-topic.md) · [循环方法与对照](singguard-loop-methods.md) · [两个 200 条集合的实测结果](singguard-nsfa-200-result.md)
 
 ## 实验记录
 

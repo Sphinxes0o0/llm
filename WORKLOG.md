@@ -1,5 +1,12 @@
 # 实验工作记录
 
+## 2026-12-03
+
+- full access 后恢复 HF CLI 默认缓存下载，基线提交 `a66c892` 已写入。官方 Parquet 实际没有 `id` 列，改用数据行号和源文件哈希留痕，修正提交为 `b04d941`。
+- SingGuard 首轮正式 200 条已全部完成。单次、直接两轮、阻尼两轮的 F1 分别为 97.03%、96.00%、97.51%。与首轮文本去重的 200 条上，F1 分别为 96.08%、97.51%、95.05%。两个循环组的增益均随样本变化，合并后各多漏两条 unsafe，默认保留单次前向。运行配置和代码见 `fd0a443`。[SingGuard 实测报告](research/singguard-nsfa-200-result.md)
+- SingProbe 已使用 Qwen3.5-2B Q4_K_M 实测 prefill 和固定续写 decode。24 对标注文本的残差记录和 8 对的 SwiGLU 单元记录均已导入 Chrome，聚合热图可下钻到差异最大的通道或 FFN 单元。追加跟踪已验证半行续写和完整行刷新。48 条查询的 BF16 GGUF、Q4_K_M、HF 三路对齐显示量化后 4 条查询的末 token Query logits 出现符号变化。实现和复现配置见 `b483e17`。[SingProbe 实测报告](research/singprobe-gguf-capture.md)
+- QAIRT 官方 Community 2.52.0.261104 已通过公开 GET 下载并解压。Colima 的 Ubuntu 24.04 ARM64 成功把双输出 ONNX 转为 CPU 目标 DLC，确认两个 float32 输出均保留。ARM64 QNN CPU 以 1006 拒绝平台，x86_64 用户态模拟在日志互斥锁初始化时报错，两个 CPU 尝试均在图执行前结束。手机与 HTP 验证按用户决定留到后续。[QAIRT 本机安装及实测](research/qairt-linux-setup.md)
+
 ## 2026-12-02
 
 ### SingProbe 激活观测

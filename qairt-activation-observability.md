@@ -50,7 +50,7 @@
 
 ## 当前验证状态
 
-Mac 的 llama.cpp CPU 路径已完成 Qwen3.5-2B GGUF prefill 和固定续写 decode 的逐 token 实测。Chrome 已导入 24 对正式标注样本的 2,136 条激活记录，核对了汇总排行与下钻通道。ADB 已运行，设备列表为空。Colima 的 Ubuntu 24.04 ARM64 已验证可用，QAIRT SDK 安装和 HTP 真机执行仍待验证。[Qwen 采集步骤](research/singprobe-gguf-capture.md) · [OPPO 验收手册](research/qairt-phone-preflight.md)
+Mac 的 llama.cpp CPU 路径已完成 Qwen3.5-2B GGUF prefill 和固定续写 decode 的逐 token 实测。Chrome 导入了 24 对标注样本的 2,136 条残差记录和 8 对的 192 条 FFN 记录，均核对了汇总排行和下钻。Colima 的 Ubuntu 24.04 ARM64 已安装 QAIRT 2.52 并成功生成双输出 DLC。QNN CPU 运行遇到主机后端兼容性限制。HTP 真机验收按用户决定留到后续。[Qwen 采集步骤](research/singprobe-gguf-capture.md) · [QAIRT 本机安装和结果](research/qairt-linux-setup.md) · [OPPO 验收手册](research/qairt-phone-preflight.md)
 
 ## 当前环境适合的验证
 

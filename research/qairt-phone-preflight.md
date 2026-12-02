@@ -1,6 +1,6 @@
 # OPPO Find X7 Ultra 的 QAIRT 验证
 
-2026-12-02 环境核查。此流程适用于 SingProbe 的端侧激活采集验证。SingGuard 的 NSFA 分类和 Loop Transformer 对照在独立课题中记录。[激活观测与记录格式](../qairt-activation-observability.md) · [SingGuard 课题](singguard-loop-transformer-research-topic.md)
+2026-12-03 更新。当前验收停在本机阶段，真机验证留到后续。此流程适用于 SingProbe 的端侧激活采集验证。SingGuard 的 NSFA 分类和 Loop Transformer 对照在独立课题中记录。[Colima 的 QAIRT 安装](qairt-linux-setup.md) · [激活观测与记录格式](../qairt-activation-observability.md) · [SingGuard 课题](singguard-loop-transformer-research-topic.md)
 
 ## 环境与待验证项
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Mac | arm64，ADB 已启动，`adb devices -l` 返回空列表。 | USB 接入后设备状态为 `device`，记录型号、Android、系统版本和 ABI。 |
 | Linux | 当前 Colima 正在运行，Docker 服务端为 `linux/arm64`，虚拟机为 Ubuntu 24.04.4 LTS / aarch64 / Python 3.12.3。 | 在安装 SDK 后验证 ONNX 转换器。离线 HTP context 生成如果缺少 ARM64 工具或后端，转用 x86_64 Ubuntu 24.04。 |
-| QAIRT | Mac 和 Colima 的常用路径及 `PATH` 中未发现 SDK。官方产品页的当前下载指向 Community `2.52.0.261104`，该链接在当前环境的匿名 HEAD 请求返回 HTTP 403。 | 从 Qualcomm 软件入口获取归档，记录版本和 SHA-256，在 Linux 验证主机和 Android 工具齐全。 |
+| QAIRT | 官方 Community `2.52.0.261104` 已用公开 GET 下载，并在 Colima 验证 ARM64 `qnn-net-run` 版本。 | 真机阶段启用时，继续核对 Android 工具、目标运行库和显式图输出。 |
 | OPPO | 官方规格为骁龙 8 Gen 3。高通将 SM8650 列为 SoC model `57`、`aarch64-android`、Hexagon HTP `V75`。 | 加载目标 SDK 的 HTP 后端，取得运行日志、HTP profiling 和两个张量文件。 |
 
 Qualcomm 的 Linux 支持表列出 x86_64 Ubuntu 22.04 / 24.04，以及 ARM64 Ubuntu 24.04。ARM64 上确认的模型转换路径是 ONNX。文档给出的离线 HTP context 生成示例使用 x86_64 工具链。ADB 可以继续在 Mac 上负责部署和取回结果。[Qualcomm SDK 产品页](https://www.qualcomm.com/developer/software/qualcomm-ai-engine-direct-sdk) · [SDK 下载目录](https://www.qualcomm.com/developer/software/list?displayType=SDK) · [Linux 主机支持](https://docs.qualcomm.com/bundle/publicresource/topics/80-63442-10/linux_setup.html) · [离线 HTP 工具](https://docs.qualcomm.com/bundle/publicresource/topics/80-63442-10/htp_backend.html) · [芯片支持表](https://docs.qualcomm.com/nav/home/QNN_general_overview.html?product=924033590759186372) · [OPPO 规格](https://www.oppo.com/cn/smartphones/series-find-x/find-x7-ultra/specs/)
@@ -18,48 +18,11 @@ Qualcomm 的 Linux 支持表列出 x86_64 Ubuntu 22.04 / 24.04，以及 ARM64 Ub
 使用固定形状 `[1, 4]` 的 ONNX 图。中间的 `pre_relu` 是显式图输出，同时传给 `Relu` 生成第二个输出 `result`。固定测试输入为 `[-2, -1, 2, -4]`，浮点参考分别为 `[-4, 1, 2, -2]` 和 `[0, 1, 2, 0]`。以下命令在工作区根目录运行，写入本地忽略目录 `runs/qairt/smoke/`，并先用 ONNX 参考执行器检查端口与数值。
 
 ```sh
-uv run --no-project --python 3.12 --with 'onnx==1.23.2' python - <<'PY'
-from pathlib import Path
-
-import numpy as np
-import onnx
-from onnx import TensorProto, helper, numpy_helper
-from onnx.reference import ReferenceEvaluator
-
-out = Path("runs/qairt/smoke")
-out.mkdir(parents=True, exist_ok=True)
-
-def value_info(name):
-    return helper.make_tensor_value_info(name, TensorProto.FLOAT, [1, 4])
-
-weights = np.diag([2, -1, 1, 0.5]).astype(np.float32)
-graph = helper.make_graph(
-    [helper.make_node("MatMul", ["input", "weights"], ["pre_relu"], name="affine"),
-     helper.make_node("Relu", ["pre_relu"], ["result"], name="relu")],
-    "activation_smoke",
-    [value_info("input")],
-    [value_info("pre_relu"), value_info("result")],
-    [numpy_helper.from_array(weights, name="weights")],
-)
-model = helper.make_model(graph, ir_version=10, opset_imports=[helper.make_opsetid("", 13)])
-onnx.checker.check_model(model)
-sample = np.array([[-2, -1, 2, -4]], dtype="<f4")
-outputs = ReferenceEvaluator(model).run(None, {"input": sample})
-np.testing.assert_array_equal(outputs[0], [[-4, 1, 2, -2]])
-np.testing.assert_array_equal(outputs[1], [[0, 1, 2, 0]])
-
-onnx.save(model, out / "activation-smoke.onnx")
-sample.tofile(out / "input.raw")
-for name, values in zip(("pre_relu", "result"), outputs):
-    values.astype("<f4").tofile(out / (name + ".reference.raw"))
-calibration_paths = []
-for index, values in enumerate((sample, -sample, sample * 1.5)):
-    raw_path = out / f"calibration-{index}.raw"
-    values.astype("<f4").tofile(raw_path)
-    calibration_paths.append(str(raw_path.resolve()))
-(out / "calibration-linux.txt").write_text("\n".join(calibration_paths) + "\n")
-print(f"ONNX {onnx.__version__}: two float32 outputs, shape [1, 4], exact match")
-PY
+uv run --no-project --python 3.12 --with 'onnx==1.23.2' \
+  python research/qairt-smoke.py prepare runs/qairt/smoke
+for index in 0 1 2; do
+  printf '%s\n' "$PWD/runs/qairt/smoke/calibration-$index.raw"
+done > runs/qairt/smoke/calibration-linux.txt
 ```
 
 本机临时目录已实测上述命令。两个参考输出的形状均为 `[1, 4]`，与预期数组逐值一致。生成的 ONNX 图为 267 字节，三个校准输入、固定输入与两个浮点参考各为 16 字节。
@@ -97,20 +60,5 @@ adb -s "<SERIAL>" shell getprop ro.product.cpu.abi
 如果转换保留原名，将设备 `Result_0` 中的两个浮点文件取回到 `runs/qairt/smoke/device/`，运行以下数值检查。若转换阶段重命名，先按已保存的映射调整文件名。
 
 ```sh
-python3 - <<'PY'
-import math
-import struct
-from pathlib import Path
-
-workdir = Path("runs/qairt/smoke")
-for name in ("pre_relu", "result"):
-    reference = struct.unpack("<4f", (workdir / (name + ".reference.raw")).read_bytes())
-    actual = struct.unpack("<4f", (workdir / "device" / (name + ".raw")).read_bytes())
-    if not all(math.isfinite(value) for value in actual):
-        raise SystemExit(f"{name}: non-finite output")
-    error = max(abs(a - b) for a, b in zip(reference, actual))
-    print(f"{name}: max absolute error {error:.6f}")
-    if error > 0.1:
-        raise SystemExit(f"{name}: exceeds the smoke-test tolerance")
-PY
+python3 research/qairt-smoke.py verify runs/qairt/smoke runs/qairt/smoke/device --tolerance 0.1
 ```
