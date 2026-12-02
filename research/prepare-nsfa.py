@@ -11,7 +11,7 @@ import random
 
 DATASET = "inclusionAI/NSFA_Benchmarks"
 BENCHMARK = "NSFA_Query_Multilingual"
-COLUMNS = ("id", "text", "label", "L1-Risk", "lang")
+COLUMNS = ("text", "label", "L1-Risk", "lang")
 PAIRING = "same_language_and_character_length_bin"
 
 
@@ -34,10 +34,9 @@ def read_parquet(path):
 def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=None):
     buckets = defaultdict(lambda: ([], []))
     for index, row in enumerate(rows):
-        source_id, prompt, label, risk, lang = (row[column] for column in COLUMNS)
+        prompt, label, risk, lang = (row[column] for column in COLUMNS)
         valid = (
-            isinstance(source_id, str) and bool(source_id)
-            and isinstance(prompt, str) and bool(prompt.strip())
+            isinstance(prompt, str) and bool(prompt.strip())
             and type(label) is int and label in (0, 1)
             and (risk is None or isinstance(risk, str))
             and isinstance(lang, str) and bool(lang)
@@ -53,7 +52,6 @@ def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=
         source = {
             "dataset": DATASET,
             "benchmark": BENCHMARK,
-            "id": source_id,
             "row_index": index,
             "label": label,
             "lang": lang,
