@@ -2,7 +2,7 @@
 
 记录日期 2026-12-02
 
-课题状态 固定两轮原型已实现，待本地权重和官方样本实测
+课题状态 三组均已完成首轮正式 200 条评测，复核实测进行中
 
 课题方向 SingGuard 独立安全模型
 
@@ -147,21 +147,24 @@ shared middle block ── loop 1 ──► confidence / exit gate
 
 - **B0** 单次前向。先对照原始前向，校验加入记录钩子后的最终 token 隐藏状态。
 - **B1** 顺序重放从零计数的第 8–11 层。此范围是一个初始假设，由三层线性注意力和一层全注意力组成。两组使用同一 checkpoint、模板以及最后一个有效 token 的归一化后隐藏状态。五个官方分类头中任一个概率大于 0.5，即标为 unsafe。两组均关闭缓存，只做本地分类前向。[Qwen3.5 Transformers 层实现](https://github.com/huggingface/transformers/blob/v5.2.0/src/transformers/models/qwen3_5/modeling_qwen3_5.py) · [Training-Free Looped Transformers](https://arxiv.org/abs/2605.23872)
-- **输出** 保存每条的样本 ID、标签、两组风险域概率和耗时，以及总体 F1、召回率、误报率、P50/P95 和预测变更。文本仅在本地清单中留存，模型输入长度上限记录在报告里。第一轮运行范围是固定循环与官方分类效果，训练改动按下一阶段实验记录。
+- **B2** 将同一层块完整执行两次，每次只沿块的残差方向走半步。B1 和 B2 各执行 28 次文本层，B0 执行 24 次。B2 在正式对比前固定步长 0.5，三个实验使用同一批样本，权重冻结。[循环公式与近期训练方法](singguard-loop-methods.md)
+- **输出** 保存每条的样本 ID、标签、各组风险域概率和耗时，以及总体 F1、召回率、误报率、P50/P95 和预测变更。文本仅在本地清单中留存，模型输入长度上限记录在报告里。
 
 ```sh
-nsfa_data=$(hf download --type dataset inclusionAI/NSFA_Benchmarks NSFA_Query_Multilingual.parquet --revision 54b390c)
-nsfa_model=$(hf download inclusionAI/SingGuard-NSFA-2B)
+nsfa_data=$(hf download --type dataset inclusionAI/NSFA_Benchmarks NSFA_Query_Multilingual.parquet --revision 54b390c --format quiet)
+nsfa_model=$(hf download inclusionAI/SingGuard-NSFA-2B --revision 16cf9d83ddfd1779265e3da58aa064a69639fd18 --format quiet)
 uv run --no-project --python 3.12 --with pyarrow python research/prepare-nsfa.py \
   --input "$nsfa_data" --max-utf8-bytes 1024
-uv run --no-project --python 3.12 --with 'torch>=2.6' --with 'transformers==5.2.0' \
+PYTORCH_ENABLE_MPS_FALLBACK=1 uv run --no-project --python 3.12 --with 'torch==2.15.0' --with 'transformers==5.2.0' \
   python research/qwen-nsfa-loop-compare.py --model "$nsfa_model" \
-  --cases datasets/nsfa-query-200.jsonl --out runs/singguard/nsfa-200-cpu
+  --cases datasets/nsfa-query-200.jsonl --device mps --damped --out runs/singguard/nsfa-200-mps
 ```
 
-默认 CPU + FP32，首先可用不同输出目录和 `--count 2` 核查单个样本对，之后运行 200 条。示例将样本控制在 1,024 UTF-8 字节以内，适合首轮本地测量。MPS + FP16 用于单独测量硬件性能，两种设备的统计分别记录。
+可以先使用 `--count 2` 和单独的输出目录核查一个样本对。示例将样本控制在 1,024 UTF-8 字节以内。以上使用 MPS + FP16 对比三组，切换为 `--device cpu` 时使用 FP32，耗时分开记录。
 
-当前覆盖格式、样本配对、层重放的离线检查。环境尚缺完整 NSFA-2B 权重、查询集文件以及 PyTorch、Transformers 和 pyarrow。HF CLI 访问模型与数据仓库遇到 DNS 解析错误，正式抽样、权重读取、200 条分类指标和训练仍待实测。
+官方查询 Parquet 的列中没有独立 ID。清单使用原始零基行号和 Parquet SHA-256 标识样本。已固定 100 对、200 条正式查询，清单 SHA-256 为 `9d2331d11569f3522b5e299bb0d283345f2fb83477d5b3a9b7f75787d6865b3a`。实测使用官方检查点中的五个查询分类头，已核对这些权重内的任务名称与数据集风险域名称的映射。
+
+首轮 F1 为 B0 97.03%、B1 96.00%、B2 97.51%。B2 的增益来自一条正常样本，P50 延迟增加 16.7%。[实测报告](singguard-nsfa-200-result.md)
 
 ## 预期交付物
 

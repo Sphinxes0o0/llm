@@ -3,10 +3,11 @@
 
 import argparse
 from collections import Counter, defaultdict
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 import random
+import unicodedata
 
 
 DATASET = "inclusionAI/NSFA_Benchmarks"
@@ -31,7 +32,11 @@ def read_parquet(path):
         yield from batch.to_pylist()
 
 
-def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=None):
+def normalized_text(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=None, exclude_texts=frozenset()):
     buckets = defaultdict(lambda: ([], []))
     for index, row in enumerate(rows):
         prompt, label, risk, lang = (row[column] for column in COLUMNS)
@@ -46,6 +51,8 @@ def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=
         if languages and lang not in languages:
             continue
         if max_utf8_bytes is not None and len(prompt.encode("utf-8")) > max_utf8_bytes:
+            continue
+        if exclude_texts and normalized_text(prompt) in exclude_texts:
             continue
 
         bin_start = len(prompt) // bin_width * bin_width
@@ -110,12 +117,21 @@ def main():
     parser.add_argument("--bin-width", type=positive_integer, default=64, help="Unicode codepoints")
     parser.add_argument("--language", action="append", default=[], help="Allowed lang value; repeatable")
     parser.add_argument("--max-utf8-bytes", type=positive_integer)
+    parser.add_argument("--exclude-manifest", type=Path, help="Exclude normalized texts in a previous JSONL manifest")
     args = parser.parse_args()
 
     try:
+        excluded_sha256 = None
+        excluded_texts = frozenset()
+        if args.exclude_manifest:
+            excluded_data = args.exclude_manifest.read_bytes()
+            excluded_sha256 = sha256(excluded_data).hexdigest()
+            excluded_texts = {
+                normalized_text(json.loads(line)["text"]) for line in excluded_data.splitlines() if line.strip()
+            }
         rows = select_rows(
             read_parquet(args.input), args.pairs, args.seed, args.bin_width,
-            args.language, args.max_utf8_bytes,
+            args.language, args.max_utf8_bytes, excluded_texts,
         )
         with args.input.open("rb") as source:
             source_sha256 = file_digest(source, "sha256").hexdigest()
@@ -123,7 +139,7 @@ def main():
         with args.output.open("x", encoding="utf-8") as output:
             for row in rows:
                 output.write(json.dumps(row, ensure_ascii=False) + "\n")
-    except (OSError, ValueError) as error:
+    except (KeyError, OSError, TypeError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 
     summary = {
@@ -132,6 +148,7 @@ def main():
         "seed": args.seed,
         "length_bin_width": args.bin_width,
         "max_utf8_bytes": args.max_utf8_bytes,
+        "excluded_manifest_sha256": excluded_sha256,
         "pairing": PAIRING,
         "pairs": args.pairs,
         "conditions": dict(Counter(row["condition"] for row in rows)),

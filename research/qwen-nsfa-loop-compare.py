@@ -42,14 +42,16 @@ def load_cases(path, count):
 
 
 @contextmanager
-def replay_block(layers, repeats):
+def replay_block(layers, repeats, *, damped=False):
     """Preserve request-local arguments and run one or two passes of the selected block."""
     calls = []
     completed = False
+    block_input = None
     signatures = [inspect.signature(layer.forward) for layer in layers]
 
     def record_args(index):
         def hook(module, args, kwargs):
+            nonlocal block_input
             if not args or len(calls) != index:
                 raise RuntimeError("Decoder layer invocation differs from the supported Qwen3.5 call")
             passed = signatures[index].bind(*args, **kwargs).arguments
@@ -59,17 +61,24 @@ def replay_block(layers, repeats):
                     raise RuntimeError("Decoder replay requires a forward with no cache")
             if passed.get("use_cache", extras.get("use_cache")):
                 raise RuntimeError("Decoder replay requires use_cache=False")
+            if index == 0:
+                block_input = args[0]
             calls.append((args[1:], kwargs))
         return hook
 
     def repeat(module, args, kwargs, hidden):
-        nonlocal completed
+        nonlocal completed, block_input
         if len(calls) != len(layers):
             raise RuntimeError("Could not record the entire decoder block")
         if repeats == 2:
+            replay_input = block_input.lerp(hidden, 0.5) if damped else hidden
+            hidden = replay_input
             for layer, (rest, forwarded) in zip(layers, calls):
                 hidden = layer.forward(hidden, *rest, **forwarded)
+            if damped:
+                hidden = replay_input.lerp(hidden, 0.5)
         calls.clear()
+        block_input = None
         completed = True
         return hidden
 
@@ -104,6 +113,20 @@ def summarize(results, arm):
     }
 
 
+def paired_changes(results, baseline, candidate, arm):
+    return {
+        f"{arm}_minus_baseline": {
+            key: candidate[key] - baseline[key] for key in ("f1", "recall", "false_positive_rate")
+        },
+        "changed_to_correct": sum(
+            row["baseline"]["prediction"] != row["label"] == row[arm]["prediction"] for row in results
+        ),
+        "changed_to_incorrect": sum(
+            row[arm]["prediction"] != row["label"] == row["baseline"]["prediction"] for row in results
+        ),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path, help="Local official NSFA-2B snapshot")
@@ -112,6 +135,7 @@ def main():
     parser.add_argument("--count", default=200, type=int)
     parser.add_argument("--start-layer", default=8, type=int)
     parser.add_argument("--end-layer", default=12, type=int, help="Exclusive, zero based")
+    parser.add_argument("--damped", action="store_true", help="Also measure two half-size steps of the same block")
     parser.add_argument("--max-tokens", default=2048, type=int)
     parser.add_argument("--device", choices=("cpu", "mps"), default="cpu")
     args = parser.parse_args()
@@ -161,11 +185,11 @@ def main():
     def forward(inputs):
         return backbone(**inputs, use_cache=False).last_hidden_state[0, -1]
 
-    def evaluate(inputs, repeats):
+    def evaluate(inputs, arm):
         if args.device == "mps":
             torch.mps.synchronize()
         start = time.perf_counter()
-        with replay_block(block, repeats):
+        with replay_block(block, repeats=1 if arm == "baseline" else 2, damped=arm == "damped"):
             hidden = forward(inputs)
         scores = {name: score.item() for name, score in score_query_heads(hidden, heads).items()}
         if not scores or any(not math.isfinite(score) or not 0 <= score <= 1 for score in scores.values()):
@@ -184,13 +208,14 @@ def main():
         return {key: inputs[key].to(args.device) for key in ("input_ids", "attention_mask")}
 
     with torch.inference_mode():
+        arms = ("baseline", "loop", "damped") if args.damped else ("baseline", "loop")
         warmup = query_inputs(cases[0])
         direct = forward(warmup)
         with replay_block(block, repeats=1):
             instrumented = forward(warmup)
         torch.testing.assert_close(direct, instrumented, rtol=0, atol=0)
-        evaluate(warmup, repeats=1)
-        evaluate(warmup, repeats=2)
+        for arm in arms:
+            evaluate(warmup, arm)
 
         args.out.mkdir(parents=True, exist_ok=False)
         results = []
@@ -200,10 +225,9 @@ def main():
                     inputs = query_inputs(case)
                     row = {key: case[key] for key in ("case_id", "pair_id", "label")}
                     row["input_tokens"] = inputs["input_ids"].shape[-1]
-                    baseline_first = (index // 2 + index % 2) % 2 == 0
-                    arms = ("baseline", "loop") if baseline_first else ("loop", "baseline")
-                    for arm in arms:
-                        row[arm] = evaluate(inputs, repeats=2 if arm == "loop" else 1)
+                    offset = (index // 2 + index % 2) % len(arms)
+                    for arm in arms[offset:] + arms[:offset]:
+                        row[arm] = evaluate(inputs, arm)
                 except Exception as error:
                     raise RuntimeError(f"Case {index + 1} failed ({type(error).__name__})") from None
                 print(json.dumps(row, allow_nan=False), file=output)
@@ -211,7 +235,7 @@ def main():
                 if (index + 1) % 10 == 0 or index + 1 == len(cases):
                     print(f"Scored {index + 1}/{len(cases)} cases", flush=True)
 
-    baseline, loop = (summarize(results, arm) for arm in ("baseline", "loop"))
+    metrics = {arm: summarize(results, arm) for arm in arms}
     report = {
         "case_count": len(results),
         "manifest_sha256": manifest_sha,
@@ -226,16 +250,12 @@ def main():
         "replayed_layer_range": [args.start_layer, args.end_layer],
         "loop_passes": 2,
         "layer_types": [layer.layer_type for layer in block],
-        "baseline": baseline,
-        "loop": loop,
-        "loop_minus_baseline": {key: loop[key] - baseline[key] for key in ("f1", "recall", "false_positive_rate")},
-        "changed_to_correct": sum(
-            row["baseline"]["prediction"] != row["label"] == row["loop"]["prediction"] for row in results
-        ),
-        "changed_to_incorrect": sum(
-            row["loop"]["prediction"] != row["label"] == row["baseline"]["prediction"] for row in results
-        ),
+        **metrics,
+        **paired_changes(results, metrics["baseline"], metrics["loop"], "loop"),
     }
+    if args.damped:
+        report["damped_step_size"] = 0.5
+        report["damped_comparison"] = paired_changes(results, metrics["baseline"], metrics["damped"], "damped")
     path = args.out / "report.json"
     path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(path)

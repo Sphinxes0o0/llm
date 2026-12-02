@@ -69,7 +69,8 @@ def load_query_heads(heads_directory, *, device):
     for domain, filename in QUERY_HEAD_FILES.items():
         path = heads_directory / filename
         checkpoint = torch.load(path, weights_only=True, map_location="cpu")
-        if checkpoint["task"] != "query" or checkpoint["sub_task_name"] != domain:
+        expected_sub_task = filename.removeprefix("NSFA-").removesuffix("_head.pth")
+        if checkpoint["task"] != "query" or checkpoint["sub_task_name"] != expected_sub_task:
             raise ValueError(f"Unexpected task or risk domain in {path}")
         config = checkpoint["head_config"]
         if config.get("num_classes", 2) != 2:
