@@ -91,4 +91,15 @@ done
   --arm 10:14:3:0 --arm 10:14:3:0.3
 ```
 
+已锁定的三个候选使用以下命令复核。每条先运行 B0，并要求概率与第一轮逐条相同。
+
+```sh
+for manifest in nsfa-query-200 nsfa-query-200-holdout; do
+  .venv/bin/python research/qwen-nsfa-loop-compare.py --model "$model" \
+    --device mps --cases "datasets/$manifest.jsonl" \
+    --reference-baseline "$out/b0-$manifest" --out "$out/confirm-$manifest" \
+    --arm 10:14:3:0.5 --arm damped --arm 9:13:3:0.5
+done
+```
+
 各运行目录包含 `report.json` 与逐条无原文的 `cases.jsonl`。报告记录脚本与清单哈希、配置、各语言与 L1 风险域的召回、按真值划分的五个头部概率及有符号 margin 分布、P50/P95 和层调用数。
