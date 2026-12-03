@@ -6,6 +6,8 @@
 - SingGuard 首轮正式 200 条已全部完成。单次、直接两轮、阻尼两轮的 F1 分别为 97.03%、96.00%、97.51%。与首轮文本去重的 200 条上，F1 分别为 96.08%、97.51%、95.05%。两个循环组的增益均随样本变化，合并后各多漏两条 unsafe，默认保留单次前向。运行配置和代码见 `fd0a443`。[SingGuard 实测报告](research/singguard-nsfa-200-result.md)
 - SingProbe 已使用 Qwen3.5-2B Q4_K_M 实测 prefill 和固定续写 decode。24 对标注文本的残差记录和 8 对的 SwiGLU 单元记录均已导入 Chrome，聚合热图可下钻到差异最大的通道或 FFN 单元。追加跟踪已验证半行续写和完整行刷新。48 条查询的 BF16 GGUF、Q4_K_M、HF 三路对齐显示量化后 4 条查询的末 token Query logits 出现符号变化。实现和复现配置见 `b483e17`。[SingProbe 实测报告](research/singprobe-gguf-capture.md)
 - QAIRT 官方 Community 2.52.0.261104 已通过公开 GET 下载并解压。Colima 的 Ubuntu 24.04 ARM64 成功把双输出 ONNX 转为 CPU 目标 DLC，确认两个 float32 输出均保留。ARM64 QNN CPU 以 1006 拒绝平台，x86_64 用户态模拟在日志互斥锁初始化时报错，两个 CPU 尝试均在图执行前结束。手机与 HTP 验证按用户决定留到后续。[QAIRT 本机安装及实测](research/qairt-linux-setup.md)
+- 核对三篇 loop transformer 论文原文（arXiv 2605.23872v1、2611.29704v1、2611.31094v2），抓取时间 2026-12-03T14:27:29Z，本地副本在 git 忽略目录 `runs/literature/`，SHA-256 记录在核对文档内。`research/singguard-loop-methods.md` 的表述与原文一致，没有需要修正的引用。核对同时确认三点差距：论文的规范配方是 3 阶段 Runge–Kutta 加锚定权重 β、窗口取中间 4 层，而已实现的 B2 是 K=2、β=0 的阻尼 Euler；唯一用过的第 8–11 层窗口中心相对深度约 0.396，低于论文对大于 1.7B 模型给出的 0.43–0.71 区间和 Appendix P 搜索空间下界 0.40N；窗口宽度 n=3、4、6 的差异尚未验证。[文献核对记录](research/singguard-loop-literature-check.md)
+- 确定下一轮为两轮设计，尚未实现：第一轮在独立校准集和两个冻结 200 条集上取 B0 基线能力，含分风险域召回、分语言召回、五个分类头的 margin 分布和延迟；第二轮在同一清单、同一 harness 提交、同一设备与精度上比较 B0、B1、B2 及新增的 K=3 加锚定 β 与窗口扫描，并按论文的两阶段验证先筛选再复核。
 
 ## 2026-12-02
 

@@ -12,7 +12,7 @@
 
 首轮在 `inclusionAI/SingGuard-NSFA-2B` 上验证 Loop Transformer，用官方 `NSFA_Query_Multilingual` 的 200 条文本样本比较标准风险分类与固定两轮原型。多模态、动态策略和自适应循环属于后续研究。[SingGuard-NSFA-2B](https://huggingface.co/inclusionAI/SingGuard-NSFA-2B) · [官方 NSFA 评测集](https://huggingface.co/datasets/inclusionAI/NSFA_Benchmarks)
 
-[SingGuard 引入 Loop Transformer 课题](singguard-loop-transformer-research-topic.md) · [循环方法与对照](singguard-loop-methods.md) · [两个 200 条集合的实测结果](singguard-nsfa-200-result.md)
+[SingGuard 引入 Loop Transformer 课题](singguard-loop-transformer-research-topic.md) · [循环方法与对照](singguard-loop-methods.md) · [两个 200 条集合的实测结果](singguard-nsfa-200-result.md) · [循环方法文献核对](singguard-loop-literature-check.md)
 
 ## 实验记录
 
