@@ -1,5 +1,11 @@
 # 实验工作记录
 
+## 2026-12-04
+
+- 当前持续 goal 为“设定好目标，验证好 loop-transformer 是否可以”。冻结循环新样本阶段已结束并保留 B0，诊断检查点 `fb0117d`。继续进行八参数残差门训练试验，加入同数据、同参数数目与更新预算的单次前向对照；训练与验证选型结束后再评估两份全新测试清单。正式训练前固定[训练协议](research/singguard-gate-training.md)，避免测试后调整阈值或选择规则。
+- 官方模型/数据卡、标签方向与输入/读出流程已核对。训练 512、验证 256、Query 测试 1,000、CrossSource 测试 300 条，四组归一化文本内部唯一、相互且与此前 2,647 条唯一文本无交集，输入 SHA-256 和抽样命令已保存。训练 resource_abuse 只有 6 条，CrossSource 测试该域没有阳性，必须限制结论。
+- MPS FP16 梯度烟测通过：single 初值 1 与 loop 初值 0 的隐状态均精确复现 B0；旧 safe/unsafe 样本均产生有限非零门梯度，骨干无梯度。10 条旧训练样本、2 条独立旧验证样本完成两种结构一 epoch 的 Adam、checkpoint 保存/选型/加载与三臂评估，两种结构参数均发生更新。输出位于 `runs/singguard/gates-20261203/{gradient-smoke.json,smoke-training,smoke-evaluation}`。Python compileall、数据哈希/去重和 diff 检查通过。下一步按协议运行 `research/singguard-train-gates.py train`；尚未开始正式训练或新测试推理。
+
 ## 2026-12-03
 
 - 用户询问下一步，复查了现有错例的风险头概率。CrossSource 的 219 条 B0 误报，最高头概率中位数为 0.9029，177 条由提示注入或危险操作头给出最高分，仅 9 条距阈值不超过 0.05。新增两条漏判的最高概率分别从 0.5863→0.4518、0.7556→0.3675。下一步优先核对标签、模板和风险头语义，再据诊断设计可学习循环门训练及单次前向训练对照。[诊断入口](research/singguard-fresh-validation.md#后续诊断入口)
