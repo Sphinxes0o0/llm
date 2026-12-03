@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- seed `20261220` 的两种结构训练及验证完成，各 128 次更新。验证选型均保留 epoch 1：single 为 FP=11、FN=2、F1=95.09%，loop 为 FP=12、FN=2、F1=94.74%，对照 B0 为 FP=12、FN=3、F1=94.34%。这是验证集选择结果，尚不能作为独立循环收益证据。继续第二、三个种子，测试仍未执行。数值烟测和恢复记录检查点 `50b3780`。
+
 - 增加 CPU 数值烟测，非零门下 single/loop 输出均与独立公式一致，八参数梯度与中心有限差分一致，验证循环只对重放分支加门、层调用次数、异常清理和禁用缓存。命令 `.venv/bin/python research/singguard-gate-smoke.py` 通过。四份正式清单已按原命令重建且字节一致，官方模型 17 个文件哈希复核通过。第一个 seed 的 single 两轮验证均为 FP=11、FN=2，按损失选 epoch 1；loop 已开始。分析器检查点 `e625f01`。
 - 后续流水线已在独立后台等待训练结束：先锁定 `selection.json` 哈希，再执行三臂新测试、原始 harness 的两组独立 B0、1,300 条身份与五头概率精确复核以及预定统计分析。启动信息和脚本在 `runs/singguard/gates-20261203/{pipeline-launch.json,finish-pipeline.py}`；完成凭证为 `pipeline-complete.json`，异常保存到 `pipeline-error.json`。恢复先检查 `training.log`、`pipeline.log` 及进程状态，勿在已有输出目录重复启动。
 
