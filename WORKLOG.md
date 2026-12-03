@@ -2,6 +2,9 @@
 
 ## 2026-12-04
 
+- 增加 CPU 数值烟测，非零门下 single/loop 输出均与独立公式一致，八参数梯度与中心有限差分一致，验证循环只对重放分支加门、层调用次数、异常清理和禁用缓存。命令 `.venv/bin/python research/singguard-gate-smoke.py` 通过。四份正式清单已按原命令重建且字节一致，官方模型 17 个文件哈希复核通过。第一个 seed 的 single 两轮验证均为 FP=11、FN=2，按损失选 epoch 1；loop 已开始。分析器检查点 `e625f01`。
+- 后续流水线已在独立后台等待训练结束：先锁定 `selection.json` 哈希，再执行三臂新测试、原始 harness 的两组独立 B0、1,300 条身份与五头概率精确复核以及预定统计分析。启动信息和脚本在 `runs/singguard/gates-20261203/{pipeline-launch.json,finish-pipeline.py}`；完成凭证为 `pipeline-complete.json`，异常保存到 `pipeline-error.json`。恢复先检查 `training.log`、`pipeline.log` 及进程状态，勿在已有输出目录重复启动。
+
 - 正式训练进程已正常进入第一个 seed；验证集 B0 为 TP=125、TN=116、FP=12、FN=3，F1=94.34%、recall=97.66%。新增独立三臂分析器，重算混淆矩阵、配对精确检验、四重校正、分组召回、配对 bootstrap 与延迟判断。真实两条旧烟测、10 对已知答案（p=2/1024、校正 p=8/1024）、零差异/正收益判断及篡改拒绝检查通过；旧烟测 B0 五头概率精确复现旧 harness。
 
 - 正式代码与协议检查点 `b61c4c4`。第一次后台启动器将 `.venv/bin/python` 解析到系统解释器，加载 torch 前即失败，未开始训练或写训练输出。保留 `training-launch-failed.{json,log}`，修正为不解析符号链接的虚拟环境绝对路径后重新启动；实验代码、数据与超参数未变。正式启动命令/PID 记录在 `runs/singguard/gates-20261203/training-launch.json`，监测 `training.log` 与 `training/*/training.jsonl`，结束后按协议加载 `training/selection.json` 开始测试。

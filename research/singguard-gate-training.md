@@ -41,6 +41,8 @@
 
 初始两种门均与 B0 隐状态逐元素零误差；旧样本 safe/unsafe 的八参数反向传播梯度有限且非零，骨干没有梯度。训练、checkpoint 保存/选择/加载和三臂评估用旧数据小规模验证，不使用正式测试结果。正式训练中检查有限损失/梯度、门范围以及冻结骨干和头未积累梯度。源码哈希写入训练协议，加载时验证源码、环境、checkpoint 哈希及内容。
 
+运行 `.venv/bin/python research/singguard-gate-smoke.py` 可在 CPU 上验证非零门输出与独立显式公式相同、梯度与中心有限差分一致、single/loop 分别执行一/两次选中层，并检查异常后钩子清理及缓存拒绝。正式实现与协议检查点为 `b61c4c4`，独立三臂分析器检查点为 `e625f01`。四份清单均已按原命令逐字节重建；官方模型 17 个文件的 SHA-256 通过复核，清单 `runs/singguard/gates-20261203/model-sha256.json` 的 SHA-256 为 `499853e362a5d5d2f24108b2dd8fb86518b7dc36c0272fc8d99c6846d09bed7a`。
+
 ```sh
 export PYTORCH_ENABLE_MPS_FALLBACK=1 HF_HUB_DISABLE_PROGRESS_BARS=1
 MODEL=/Users/sphinx/.cache/huggingface/hub/models--inclusionAI--SingGuard-NSFA-2B/snapshots/16cf9d83ddfd1779265e3da58aa064a69639fd18
