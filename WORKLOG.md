@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+- 可训练门控阶段完成。Query 1,000 条 B0/single/loop 的 FP 为 46/43/45、FN 均为 4；CrossSource 300 条 FP 为 73/69/71、FN 均为 0。循环在两组都未超过同参数量单次前向；四个主比较 Bonferroni 校正 p 均为 1，配对耗时比中位数约 1.165。按冻结规则保留 B0，不推进依赖固定循环收益的自适应退出或端侧循环部署。single 的点估计改善也未达显著性，且部分分类头召回退化，未替换默认模型。
+- 独立原始 harness 完成 1,300 条 B0，全部五头概率与三臂评估精确一致。数据隔离、清单身份/标签绑定、模型/源码/环境、checkpoint 内容与哈希、测试前选型锁定、768 次训练更新、逐条轮换、分组召回、精确配对统计和 10,000 次 bootstrap 全部审计通过。结果和六组训练完整记录见[最终报告](research/singguard-gate-training.md)，完成凭证为 `runs/singguard/gates-20261203/{pipeline-complete.json,training-audit.json,final-audit.json}`，输入/输出哈希见 `sha256.json`。正式实现 `b61c4c4`、分析器 `2f279d4`、选型锁定记录 `8dd4264`；后台训练及后续流水线均正常结束，无待恢复运行。
+- 当前可行性结论仅覆盖 NSFA-2B 文本分类的冻结循环和八参数门训练；完整骨干微调、LoRA、LoopRes、多模态和动态退出没有在本轮验证。报告保留了这些边界、文本去重限制、稀少风险域、训练样本/预算和种子排列共享限制，未将否定结果外推为所有循环方法均无效。
+
 - 六组训练全部完成；独立审计验证 768 次更新、6,144 个训练样本步、全部 checkpoint 的验证指标、参数范围、源码哈希及两级选择规则。single/loop 均选 seed `20261220`、epoch 1，选择文件 SHA-256 `86fb0ffe1a4c69a98b243d6069711bb426a362447072126bbf6ca45c0fd8a08f`。测试开始前已写 `selection-lock.json`；三臂独立测试已启动。完整训练结果与八参数值加入[训练报告](research/singguard-gate-training.md#训练与验证选型结果)，审计凭证为 `runs/singguard/gates-20261203/training-audit.json`。上一训练进度检查点 `7ab379d`。
 
 - 前两个 seed 的 4 组训练完成，均无非有限梯度或冻结参数检查失败。seed `20261221` 的 single 与 loop 均选 epoch 2，验证 FP/FN 分别仍为 11/2 和 12/2；跨 seed 当前最优仍是 `20261220` 的 epoch 1。第三个 seed 已开始，独立测试仍由后台等待完整选型后执行。描述性风险头指标实现检查点 `2f279d4`，主规则保持不变。
