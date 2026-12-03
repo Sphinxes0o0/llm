@@ -29,6 +29,8 @@
 
 - 新 Query 1,000 条独立 B0 已完成，TP=490、TN=460、FP=40、FN=10，F1=95.15%、unsafe 召回=98%、误报率=8%。固定候选比较正在执行并逐条核对 B0。新 Query 中 resource_abuse 有 15 条 unsafe 标注，CrossSource 清单该域仍无 unsafe 标注。分析脚本检查点为 `ebdab0c`。
 
+- 新 Query 1,000 条固定候选比较完成。B0 为 TP=490、TN=460、FP=40、FN=10，循环为 TP=490、TN=464、FP=36、FN=10；F1 95.15%→95.52%，召回均 98%，误报率 8.0%→7.2%。配对纠正 5 条、变差 1 条，原始 McNemar p=0.21875。B0 逐条一致，后续继续预定 CrossSource 1,000 条基线和比较。
+
 ## 2026-12-02
 
 ### SingProbe 激活观测
