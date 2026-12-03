@@ -71,3 +71,14 @@ for name in nsfa-query-fresh-1000 nsfa-crosssource-fresh-1000; do
     --reference-baseline "$out/b0-$name" --out "$out/compare-$name"
 done
 ```
+
+正式运行使用推理提交 `199a349c8ac4673a156f3bfec0297846bbcddc7e`。四次运行完成后执行统计脚本，按 Query、CrossSource 的固定顺序消耗 bootstrap 随机数。
+
+```sh
+.venv/bin/python research/singguard-paired-analysis.py \
+  --comparison "$out/compare-nsfa-query-fresh-1000" \
+    "$out/compare-nsfa-crosssource-fresh-1000" \
+  --replicates 10000 --seed 20261206 --out "$out/analysis.json"
+```
+
+统计脚本检查正式比较与独立 B0 的上下文和逐条概率，并从逐条记录重算分类指标、分组统计和 McNemar 配对数。已用“完全相同预测”和“所有配对从全错变为全对”的已知答案检验 bootstrap 符号与区间，并验证真实两条 MPS 烟测的轮换顺序。
