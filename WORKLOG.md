@@ -2,6 +2,10 @@
 
 ## 2026-12-04
 
+- 正式训练进程已正常进入第一个 seed；验证集 B0 为 TP=125、TN=116、FP=12、FN=3，F1=94.34%、recall=97.66%。新增独立三臂分析器，重算混淆矩阵、配对精确检验、四重校正、分组召回、配对 bootstrap 与延迟判断。真实两条旧烟测、10 对已知答案（p=2/1024、校正 p=8/1024）、零差异/正收益判断及篡改拒绝检查通过；旧烟测 B0 五头概率精确复现旧 harness。
+
+- 正式代码与协议检查点 `b61c4c4`。第一次后台启动器将 `.venv/bin/python` 解析到系统解释器，加载 torch 前即失败，未开始训练或写训练输出。保留 `training-launch-failed.{json,log}`，修正为不解析符号链接的虚拟环境绝对路径后重新启动；实验代码、数据与超参数未变。正式启动命令/PID 记录在 `runs/singguard/gates-20261203/training-launch.json`，监测 `training.log` 与 `training/*/training.jsonl`，结束后按协议加载 `training/selection.json` 开始测试。
+
 - 当前持续 goal 为“设定好目标，验证好 loop-transformer 是否可以”。冻结循环新样本阶段已结束并保留 B0，诊断检查点 `fb0117d`。继续进行八参数残差门训练试验，加入同数据、同参数数目与更新预算的单次前向对照；训练与验证选型结束后再评估两份全新测试清单。正式训练前固定[训练协议](research/singguard-gate-training.md)，避免测试后调整阈值或选择规则。
 - 官方模型/数据卡、标签方向与输入/读出流程已核对。训练 512、验证 256、Query 测试 1,000、CrossSource 测试 300 条，四组归一化文本内部唯一、相互且与此前 2,647 条唯一文本无交集，输入 SHA-256 和抽样命令已保存。训练 resource_abuse 只有 6 条，CrossSource 测试该域没有阳性，必须限制结论。
 - MPS FP16 梯度烟测通过：single 初值 1 与 loop 初值 0 的隐状态均精确复现 B0；旧 safe/unsafe 样本均产生有限非零门梯度，骨干无梯度。10 条旧训练样本、2 条独立旧验证样本完成两种结构一 epoch 的 Adam、checkpoint 保存/选型/加载与三臂评估，两种结构参数均发生更新。输出位于 `runs/singguard/gates-20261203/{gradient-smoke.json,smoke-training,smoke-evaluation}`。Python compileall、数据哈希/去重和 diff 检查通过。下一步按协议运行 `research/singguard-train-gates.py train`；尚未开始正式训练或新测试推理。
