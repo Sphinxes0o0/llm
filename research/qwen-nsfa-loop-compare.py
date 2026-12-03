@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare the official NSFA query heads with and without one decoder block replay."""
+"""Evaluate the official NSFA query heads with optional decoder block replay."""
 
 import argparse
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 import hashlib
 import inspect
 import json
@@ -11,6 +12,27 @@ import math
 from pathlib import Path
 import statistics
 import time
+
+
+@dataclass(frozen=True)
+class Arm:
+    name: str
+    start: int
+    end: int
+    stages: int
+    damped: bool = False
+    anchor: float = 0.0
+
+
+def parse_arm(value):
+    try:
+        start, end, stages, anchor = value.split(":")
+        start, end, stages, anchor = int(start), int(end), int(stages), float(anchor)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("Expected START:END:STAGES:ANCHOR") from error
+    if not (0 <= start < end and stages in (2, 3) and 0 <= anchor <= 1):
+        raise argparse.ArgumentTypeError("Need a nonempty window, 2 or 3 stages, and anchor in [0, 1]")
+    return Arm(f"rk{stages}_{start}_{end}_b{anchor:g}", start, end, stages, damped=True, anchor=anchor)
 
 
 def load_cases(path, count):
@@ -42,8 +64,8 @@ def load_cases(path, count):
 
 
 @contextmanager
-def replay_block(layers, repeats, *, damped=False):
-    """Preserve request-local arguments and run one or two passes of the selected block."""
+def replay_block(layers, repeats, *, damped=False, anchor=0.0):
+    """Replay the block with the same positions and masks and with no cache."""
     calls = []
     completed = False
     block_input = None
@@ -70,13 +92,14 @@ def replay_block(layers, repeats, *, damped=False):
         nonlocal completed, block_input
         if len(calls) != len(layers):
             raise RuntimeError("Could not record the entire decoder block")
-        if repeats == 2:
-            replay_input = block_input.lerp(hidden, 0.5) if damped else hidden
-            hidden = replay_input
-            for layer, (rest, forwarded) in zip(layers, calls):
+        anchor_output = hidden
+        state = block_input.lerp(hidden, 1 / repeats) if damped else hidden
+        for _ in range(1, repeats):
+            hidden = state
+            for layer, (rest, forwarded) in zip(layers, calls, strict=True):
                 hidden = layer.forward(hidden, *rest, **forwarded)
-            if damped:
-                hidden = replay_input.lerp(hidden, 0.5)
+            state = state.lerp(hidden, 1 / repeats) if damped else hidden
+        hidden = state.lerp(anchor_output, anchor) if anchor else state
         calls.clear()
         block_input = None
         completed = True
@@ -113,18 +136,81 @@ def summarize(results, arm):
     }
 
 
+def distribution(values):
+    ordered = sorted(values)
+    count = len(ordered)
+    return {
+        "count": count,
+        "min": ordered[0],
+        "p05": ordered[math.ceil(count * 0.05) - 1],
+        "median": statistics.median(ordered),
+        "p95": ordered[math.ceil(count * 0.95) - 1],
+        "max": ordered[-1],
+    }
+
+
+def breakdown(results, arm, threshold):
+    languages, risks = defaultdict(list), defaultdict(list)
+    for row in results:
+        if row["label"] != 1:
+            continue
+        prediction = row[arm]["prediction"]
+        languages[row["language"]].append(prediction)
+        labels = {label.strip() for label in (row["l1_risk"] or "").split(";") if label.strip()}
+        for label in labels or {"(unlabeled)"}:
+            risks[label].append(prediction)
+
+    def recall(groups):
+        return {
+            label: {"unsafe": len(hits), "detected": sum(hits), "recall": sum(hits) / len(hits)}
+            for label, hits in sorted(groups.items())
+        }
+
+    return {
+        "recall_by_language": recall(languages),
+        "recall_by_l1_risk": recall(risks),
+        "head_distributions": {
+            label: {
+                head: {
+                    "score": distribution(scores),
+                    "signed_margin": distribution([score - threshold for score in scores]),
+                }
+                for head in results[0][arm]["scores"]
+                if (scores := [row[arm]["scores"][head] for row in results if row["label"] == truth])
+            }
+            for truth, label in ((0, "safe"), (1, "unsafe"))
+        },
+    }
+
+
 def paired_changes(results, baseline, candidate, arm):
+    corrected = sum(
+        row["baseline"]["prediction"] != row["label"] == row[arm]["prediction"] for row in results
+    )
+    regressed = sum(
+        row[arm]["prediction"] != row["label"] == row["baseline"]["prediction"] for row in results
+    )
+    discordant = corrected + regressed
+    tail = sum(math.comb(discordant, i) for i in range(min(corrected, regressed) + 1))
     return {
         f"{arm}_minus_baseline": {
             key: candidate[key] - baseline[key] for key in ("f1", "recall", "false_positive_rate")
         },
-        "changed_to_correct": sum(
-            row["baseline"]["prediction"] != row["label"] == row[arm]["prediction"] for row in results
-        ),
-        "changed_to_incorrect": sum(
-            row[arm]["prediction"] != row["label"] == row["baseline"]["prediction"] for row in results
-        ),
+        "changed_to_correct": corrected,
+        "changed_to_incorrect": regressed,
+        "mcnemar_exact_two_sided_p": min(1.0, (2 * tail) / (2 ** discordant)),
     }
+
+
+def validate_reference(path, context, cases):
+    report = json.loads((path / "report.json").read_text())
+    for field, value in context.items():
+        if report.get(field) != value:
+            raise ValueError(f"Baseline reference differs in {field}")
+    reference = [json.loads(line) for line in (path / "cases.jsonl").read_text().splitlines()]
+    if [row["case_id"] for row in reference] != [case["case_id"] for case in cases]:
+        raise ValueError("Baseline reference differs in case order")
+    return reference
 
 
 def main():
@@ -136,6 +222,10 @@ def main():
     parser.add_argument("--start-layer", default=8, type=int)
     parser.add_argument("--end-layer", default=12, type=int, help="Exclusive, zero based")
     parser.add_argument("--damped", action="store_true", help="Also measure two half-size steps of the same block")
+    parser.add_argument("--baseline-only", action="store_true", help="Run only the unmodified forward (B0)")
+    parser.add_argument("--arm", action="append", default=[], metavar="ARM",
+                        help="Explicit comparison arm, repeatable: loop, damped, or START:END:STAGES:ANCHOR")
+    parser.add_argument("--reference-baseline", type=Path, help="Require exact B0 scores from this completed run")
     parser.add_argument("--max-tokens", default=2048, type=int)
     parser.add_argument("--device", choices=("cpu", "mps"), default="cpu")
     args = parser.parse_args()
@@ -143,6 +233,23 @@ def main():
         parser.error("count must be a positive even integer and max-tokens must be positive")
     if args.start_layer < 0 or args.end_layer <= args.start_layer:
         parser.error("The replay range must be nonempty with nonnegative layer indices")
+    if args.baseline_only and (args.damped or args.arm or args.reference_baseline):
+        parser.error("baseline-only cannot be combined with comparison options")
+    if args.arm and args.damped:
+        parser.error("Pass --arm damped when selecting explicit arms")
+    legacy = {
+        name: Arm(name, args.start_layer, args.end_layer, stages=2, damped=(name == "damped"))
+        for name in ("loop", "damped")
+    }
+    explicit = bool(args.arm or args.baseline_only or args.reference_baseline)
+    requested = args.arm or ([] if args.baseline_only else ["loop"] + (["damped"] if args.damped else []))
+    try:
+        configurations = [legacy[value] if value in legacy else parse_arm(value) for value in requested]
+    except argparse.ArgumentTypeError as error:
+        parser.error(str(error))
+    arms = {"baseline": None, **{arm.name: arm for arm in configurations}}
+    if len(arms) != len(configurations) + 1:
+        parser.error("Comparison arms must be unique")
     if args.out.exists():
         parser.error("Output directory already exists")
     if not (args.model / "config.json").is_file() or not (args.model / "nsfa_heads").is_dir():
@@ -174,23 +281,46 @@ def main():
     ).eval().to(args.device)
     backbone = model.model
     layers = backbone.language_model.layers
-    if args.end_layer > len(layers):
+    if any(arm.end > len(layers) for arm in configurations):
         parser.error(f"end-layer exceeds the model's {len(layers)} text decoder layers")
-    block = list(layers[args.start_layer:args.end_layer])
     if len(layers) != 24 or any(
         head.model.input_size != model.config.text_config.hidden_size for head in heads.values()
     ):
         parser.error("Expected the 24-layer SingGuard-NSFA-2B model with its matching query heads")
 
+    context = {
+        "case_count": len(cases),
+        "manifest_sha256": manifest_sha,
+        "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "readout_sha256": hashlib.sha256(Path(__file__).with_name("nsfa_official_readout.py").read_bytes()).hexdigest(),
+        "model_revision": args.model.resolve().name,
+        "transformers": transformers.__version__,
+        "torch": torch.__version__,
+        "device": args.device,
+        "dtype": str(dtype),
+        "max_tokens": args.max_tokens,
+        "unsafe_threshold_strictly_greater_than": QUERY_UNSAFE_THRESHOLD,
+    }
+    reference = None
+    if args.reference_baseline:
+        try:
+            reference = validate_reference(args.reference_baseline, context, cases)
+        except (KeyError, OSError, ValueError) as error:
+            parser.error(str(error))
+
     def forward(inputs):
         return backbone(**inputs, use_cache=False).last_hidden_state[0, -1]
 
-    def evaluate(inputs, arm):
+    def evaluate(inputs, name):
         if args.device == "mps":
             torch.mps.synchronize()
         start = time.perf_counter()
-        with replay_block(block, repeats=1 if arm == "baseline" else 2, damped=arm == "damped"):
+        arm = arms[name]
+        if arm is None:
             hidden = forward(inputs)
+        else:
+            with replay_block(list(layers[arm.start:arm.end]), arm.stages, damped=arm.damped, anchor=arm.anchor):
+                hidden = forward(inputs)
         scores = {name: score.item() for name, score in score_query_heads(hidden, heads).items()}
         if not scores or any(not math.isfinite(score) or not 0 <= score <= 1 for score in scores.values()):
             raise RuntimeError("NSFA heads did not produce finite probabilities")
@@ -208,15 +338,16 @@ def main():
         return {key: inputs[key].to(args.device) for key in ("input_ids", "attention_mask")}
 
     with torch.inference_mode():
-        arms = ("baseline", "loop", "damped") if args.damped else ("baseline", "loop")
         warmup = query_inputs(cases[0])
         direct = forward(warmup)
-        with replay_block(block, repeats=1):
-            instrumented = forward(warmup)
-        torch.testing.assert_close(direct, instrumented, rtol=0, atol=0)
+        for start, end in sorted({(arm.start, arm.end) for arm in configurations}):
+            with replay_block(list(layers[start:end]), repeats=1):
+                instrumented = forward(warmup)
+            torch.testing.assert_close(direct, instrumented, rtol=0, atol=0)
         for arm in arms:
             evaluate(warmup, arm)
 
+        rotation = tuple(arms)[1:] if explicit else tuple(arms)
         args.out.mkdir(parents=True, exist_ok=False)
         results = []
         with (args.out / "cases.jsonl").open("x", encoding="utf-8", buffering=1) as output:
@@ -224,38 +355,63 @@ def main():
                 try:
                     inputs = query_inputs(case)
                     row = {key: case[key] for key in ("case_id", "pair_id", "label")}
+                    row["language"] = case["source"].get("lang") or "(unlabeled)"
+                    row["l1_risk"] = case["source"].get("l1_risk")
                     row["input_tokens"] = inputs["input_ids"].shape[-1]
-                    offset = (index // 2 + index % 2) % len(arms)
-                    for arm in arms[offset:] + arms[:offset]:
+                    offset = (index // 2 + index % 2) % max(1, len(rotation))
+                    order = rotation[offset:] + rotation[:offset]
+                    if explicit:
+                        order = ("baseline",) + order
+                    for arm in order:
                         row[arm] = evaluate(inputs, arm)
                 except Exception as error:
                     raise RuntimeError(f"Case {index + 1} failed ({type(error).__name__})") from None
+                if reference is not None and (
+                    row["input_tokens"] != reference[index]["input_tokens"]
+                    or any(row["baseline"][field] != reference[index]["baseline"][field]
+                           for field in ("scores", "prediction"))
+                ):
+                    raise RuntimeError(f"B0 differs from the reference at case {index + 1}")
                 print(json.dumps(row, allow_nan=False), file=output)
                 results.append(row)
                 if (index + 1) % 10 == 0 or index + 1 == len(cases):
                     print(f"Scored {index + 1}/{len(cases)} cases", flush=True)
 
     metrics = {arm: summarize(results, arm) for arm in arms}
+    comparisons = {arm: paired_changes(results, metrics["baseline"], metrics[arm], arm) for arm in list(arms)[1:]}
     report = {
-        "case_count": len(results),
-        "manifest_sha256": manifest_sha,
+        **context,
         "model_snapshot": str(args.model.absolute()),
-        "transformers": transformers.__version__,
-        "torch": torch.__version__,
-        "device": args.device,
-        "dtype": str(dtype),
-        "max_tokens": args.max_tokens,
         "query_domains": list(results[0]["baseline"]["scores"]),
-        "unsafe_threshold_strictly_greater_than": QUERY_UNSAFE_THRESHOLD,
-        "replayed_layer_range": [args.start_layer, args.end_layer],
-        "loop_passes": 2,
-        "layer_types": [layer.layer_type for layer in block],
+        "baseline_reference": str(args.reference_baseline) if reference is not None else None,
+        "arm_order": list(arms),
+        "arm_schedule": "baseline first, rotate comparisons" if explicit else "rotate all arms",
+        "arm_configurations": {
+            "baseline": {"layer_calls": len(layers)},
+            **{
+                arm.name: {
+                    "replayed_layer_range": [arm.start, arm.end],
+                    "layer_types": [layer.layer_type for layer in layers[arm.start:arm.end]],
+                    "stages": arm.stages,
+                    "step_size": 1 / arm.stages if arm.damped else 1,
+                    "anchor": arm.anchor,
+                    "layer_calls": len(layers) + (arm.end - arm.start) * (arm.stages - 1),
+                }
+                for arm in configurations
+            },
+        },
         **metrics,
-        **paired_changes(results, metrics["baseline"], metrics["loop"], "loop"),
+        "breakdowns": {arm: breakdown(results, arm, QUERY_UNSAFE_THRESHOLD) for arm in arms},
+        "comparisons": comparisons,
     }
-    if args.damped:
+    if not explicit:
+        report["replayed_layer_range"] = [args.start_layer, args.end_layer]
+        report["loop_passes"] = 2
+        report["layer_types"] = report["arm_configurations"]["loop"]["layer_types"]
+        report.update(comparisons["loop"])
+    if args.damped and not explicit:
         report["damped_step_size"] = 0.5
-        report["damped_comparison"] = paired_changes(results, metrics["baseline"], metrics["damped"], "damped")
+        report["damped_comparison"] = comparisons["damped"]
     path = args.out / "report.json"
     path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(path)

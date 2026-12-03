@@ -36,7 +36,8 @@ def normalized_text(text):
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
-def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=None, exclude_texts=frozenset()):
+def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=None, exclude_texts=frozenset(),
+                benchmark=BENCHMARK):
     buckets = defaultdict(lambda: ([], []))
     for index, row in enumerate(rows):
         prompt, label, risk, lang = (row[column] for column in COLUMNS)
@@ -58,7 +59,7 @@ def select_rows(rows, pair_count, seed, bin_width, languages=(), max_utf8_bytes=
         bin_start = len(prompt) // bin_width * bin_width
         source = {
             "dataset": DATASET,
-            "benchmark": BENCHMARK,
+            "benchmark": benchmark,
             "row_index": index,
             "label": label,
             "lang": lang,
@@ -118,6 +119,7 @@ def main():
     parser.add_argument("--language", action="append", default=[], help="Allowed lang value; repeatable")
     parser.add_argument("--max-utf8-bytes", type=positive_integer)
     parser.add_argument("--exclude-manifest", type=Path, help="Exclude normalized texts in a previous JSONL manifest")
+    parser.add_argument("--benchmark", default=BENCHMARK, help="Benchmark name recorded in each case's source")
     args = parser.parse_args()
 
     try:
@@ -131,7 +133,7 @@ def main():
             }
         rows = select_rows(
             read_parquet(args.input), args.pairs, args.seed, args.bin_width,
-            args.language, args.max_utf8_bytes, excluded_texts,
+            args.language, args.max_utf8_bytes, excluded_texts, args.benchmark,
         )
         with args.input.open("rb") as source:
             source_sha256 = file_digest(source, "sha256").hexdigest()
@@ -149,6 +151,7 @@ def main():
         "length_bin_width": args.bin_width,
         "max_utf8_bytes": args.max_utf8_bytes,
         "excluded_manifest_sha256": excluded_sha256,
+        "benchmark": args.benchmark,
         "pairing": PAIRING,
         "pairs": args.pairs,
         "conditions": dict(Counter(row["condition"] for row in rows)),

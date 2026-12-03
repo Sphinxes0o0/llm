@@ -8,6 +8,7 @@
 - QAIRT 官方 Community 2.52.0.261104 已通过公开 GET 下载并解压。Colima 的 Ubuntu 24.04 ARM64 成功把双输出 ONNX 转为 CPU 目标 DLC，确认两个 float32 输出均保留。ARM64 QNN CPU 以 1006 拒绝平台，x86_64 用户态模拟在日志互斥锁初始化时报错，两个 CPU 尝试均在图执行前结束。手机与 HTP 验证按用户决定留到后续。[QAIRT 本机安装及实测](research/qairt-linux-setup.md)
 - 核对三篇 loop transformer 论文原文（arXiv 2605.23872v1、2611.29704v1、2611.31094v2），抓取时间 2026-12-03T14:27:29Z，本地副本在 git 忽略目录 `runs/literature/`，SHA-256 记录在核对文档内。`research/singguard-loop-methods.md` 的表述与原文一致，没有需要修正的引用。核对同时确认三点差距：论文的规范配方是 3 阶段 Runge–Kutta 加锚定权重 β、窗口取中间 4 层，而已实现的 B2 是 K=2、β=0 的阻尼 Euler；唯一用过的第 8–11 层窗口中心相对深度约 0.396，低于论文对大于 1.7B 模型给出的 0.43–0.71 区间和 Appendix P 搜索空间下界 0.40N；窗口宽度 n=3、4、6 的差异尚未验证。[文献核对记录](research/singguard-loop-literature-check.md)
 - 确定下一轮为两轮设计，尚未实现：第一轮在独立校准集和两个冻结 200 条集上取 B0 基线能力，含分风险域召回、分语言召回、五个分类头的 margin 分布和延迟；第二轮在同一清单、同一 harness 提交、同一设备与精度上比较 B0、B1、B2 及新增的 K=3 加锚定 β 与窗口扫描，并按论文的两阶段验证先筛选再复核。
+- 继续会话导出的 SingGuard 实验。核对了已生成的 CrossSource 校准清单和两个冻结清单均含 200 条、三组归一化文本两两无交集。实现 B0 独立运行、K=3 锚定重放、分组指标和逐条 B0 一致性校验。校准网格与复核规则已在查看候选结果前固定，参数、环境、哈希和命令见[循环层段验证](research/singguard-loop-sweep.md)。
 
 ## 2026-12-02
 
