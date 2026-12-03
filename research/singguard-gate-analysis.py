@@ -55,6 +55,22 @@ def bootstrap(rows, rng, replicates):
     return result
 
 
+def head_metrics(rows, arm):
+    result = {}
+    for head in rows[0][arm]["scores"]:
+        labels = [(int(bool(row["label"]) and head in {risk.strip() for risk in row["l1_risk"].split(";")}),
+                   int(row[arm]["scores"][head] > 0.5)) for row in rows]
+        tp, tn, fp, fn = (sum(actual == truth and predicted == prediction for actual, predicted in labels)
+                          for truth, prediction in ((1, 1), (0, 0), (0, 1), (1, 0)))
+        result[head] = {"tp": tp, "tn": tn, "fp": fp, "fn": fn, "positive_support": tp + fn,
+                        "precision": tp / (tp + fp) if tp + fp else None,
+                        "recall": tp / (tp + fn) if tp + fn else None,
+                        "f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else None}
+    supported = [head for head, metric in result.items() if metric["positive_support"] > 0]
+    return {"heads": result, "positive_supported_heads": supported,
+            "macro_f1_positive_supported_heads": statistics.mean(result[head]["f1"] for head in supported) if supported else None}
+
+
 def analyze(directory, rng, replicates):
     data = (directory / "cases.jsonl").read_bytes()
     report_data = (directory / "report.json").read_bytes()
@@ -120,6 +136,7 @@ def analyze(directory, rng, replicates):
     return {"directory": str(directory), "cases_sha256": sha256(data).hexdigest(),
             "report_sha256": sha256(report_data).hexdigest(), "case_count": len(rows),
             "metrics": metrics, "comparisons": comparisons,
+            "descriptive_head_metrics": {arm: head_metrics(rows, arm) for arm in ARMS},
             "paired_bootstrap_95_percent": bootstrap(rows, rng, replicates)}
 
 
