@@ -226,6 +226,8 @@ def main():
     parser.add_argument("--arm", action="append", default=[], metavar="ARM",
                         help="Explicit comparison arm, repeatable: loop, damped, or START:END:STAGES:ANCHOR")
     parser.add_argument("--reference-baseline", type=Path, help="Require exact B0 scores from this completed run")
+    parser.add_argument("--arm-order", choices=("baseline-first", "rotate"), default="baseline-first",
+                        help="Explicit-arm scheduling; rotate includes B0 in the per-case rotation")
     parser.add_argument("--max-tokens", default=2048, type=int)
     parser.add_argument("--device", choices=("cpu", "mps"), default="cpu")
     args = parser.parse_args()
@@ -347,7 +349,8 @@ def main():
         for arm in arms:
             evaluate(warmup, arm)
 
-        rotation = tuple(arms)[1:] if explicit else tuple(arms)
+        baseline_first = explicit and args.arm_order == "baseline-first"
+        rotation = tuple(arms)[1:] if baseline_first else tuple(arms)
         args.out.mkdir(parents=True, exist_ok=False)
         results = []
         with (args.out / "cases.jsonl").open("x", encoding="utf-8", buffering=1) as output:
@@ -360,7 +363,7 @@ def main():
                     row["input_tokens"] = inputs["input_ids"].shape[-1]
                     offset = (index // 2 + index % 2) % max(1, len(rotation))
                     order = rotation[offset:] + rotation[:offset]
-                    if explicit:
+                    if baseline_first:
                         order = ("baseline",) + order
                     for arm in order:
                         row[arm] = evaluate(inputs, arm)
@@ -385,7 +388,7 @@ def main():
         "query_domains": list(results[0]["baseline"]["scores"]),
         "baseline_reference": str(args.reference_baseline) if reference is not None else None,
         "arm_order": list(arms),
-        "arm_schedule": "baseline first, rotate comparisons" if explicit else "rotate all arms",
+        "arm_schedule": "baseline first, rotate comparisons" if baseline_first else "rotate all arms",
         "arm_configurations": {
             "baseline": {"layer_calls": len(layers)},
             **{
